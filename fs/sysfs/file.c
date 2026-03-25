@@ -252,6 +252,13 @@ int sysfs_add_file_mode_ns(struct kernfs_node *parent,
 	struct kernfs_node *kn;
 	loff_t size;
 
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_SYSFS_MINI_OPT
+	struct kobject *obj = parent->priv;
+	if (obj != NULL && obj->sysfs_file_suppress)
+		return 0;
+#endif
+#endif
 	if (!is_bin) {
 		struct kobject *kobj = parent->priv;
 		const struct sysfs_ops *sysfs_ops = kobj->ktype->sysfs_ops;

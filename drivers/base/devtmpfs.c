@@ -99,7 +99,9 @@ static inline int is_blockdev(struct device *dev) { return 0; }
 
 static int devtmpfs_submit_req(struct req *req, const char *tmp)
 {
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_STARTUP_PARALLEL_CREATION_NODE_OPT)
 	init_completion(&req->done);
+#endif
 
 	spin_lock(&req_lock);
 	req->next = requests;
@@ -107,13 +109,16 @@ static int devtmpfs_submit_req(struct req *req, const char *tmp)
 	spin_unlock(&req_lock);
 
 	wake_up_process(thread);
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_STARTUP_PARALLEL_CREATION_NODE_OPT)
 	wait_for_completion(&req->done);
+#endif
 
 	kfree(tmp);
 
 	return req->err;
 }
 
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_STARTUP_PARALLEL_CREATION_NODE_OPT)
 int devtmpfs_create_node(struct device *dev)
 {
 	const char *tmp = NULL;
@@ -140,6 +145,30 @@ int devtmpfs_create_node(struct device *dev)
 
 	return devtmpfs_submit_req(&req, tmp);
 }
+#else
+int devtmpfs_create_node(struct device *dev)
+{
+	const char *tmp = NULL;
+	struct req *req;
+	if (!thread)
+		return 0;
+	req = kmalloc(sizeof(*req), GFP_KERNEL);
+	req->mode = 0;
+	req->uid = GLOBAL_ROOT_UID;
+	req->gid = GLOBAL_ROOT_GID;
+	req->name = device_get_devnode(dev, &req->mode, &req->uid, &req->gid, &tmp);
+	if (!req->name)
+		return -ENOMEM;
+	if (req->mode == 0)
+		req->mode = 0600;
+	if (is_blockdev(dev))
+		req->mode |= S_IFBLK;
+	else
+		req->mode |= S_IFCHR;
+	req->dev = dev;
+	return devtmpfs_submit_req(req, tmp);
+}
+#endif
 
 int devtmpfs_delete_node(struct device *dev)
 {
@@ -398,7 +427,15 @@ static void __noreturn devtmpfs_work_loop(void)
 				struct req *next = req->next;
 				req->err = handle(req->name, req->mode,
 						  req->uid, req->gid, req->dev);
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_STARTUP_PARALLEL_CREATION_NODE_OPT)
 				complete(&req->done);
+#endif
+
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_STARTUP_PARALLEL_CREATION_NODE_OPT
+				kfree(req);
+#endif
+#endif
 				req = next;
 			}
 			spin_lock(&req_lock);

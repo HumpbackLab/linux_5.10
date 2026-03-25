@@ -83,6 +83,9 @@ source "drivers/net/ethernet/i825xx/Kconfig"
 source "drivers/net/ethernet/ibm/Kconfig"
 source "drivers/net/ethernet/intel/Kconfig"
 source "drivers/net/ethernet/xscale/Kconfig"
+if ARCH_BSP
+source "drivers/net/ethernet/vendor/Kconfig"
+endif
 
 config JME
 	tristate "JMicron(R) PCI-Express Gigabit Ethernet support"

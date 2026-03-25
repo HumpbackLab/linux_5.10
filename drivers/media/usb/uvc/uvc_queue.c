@@ -16,7 +16,17 @@
 #include <linux/vmalloc.h>
 #include <linux/wait.h>
 #include <media/videobuf2-v4l2.h>
+#if !(defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100))
 #include <media/videobuf2-vmalloc.h>
+#else
+#include "uvc_zerocopy.h"
+static fn_mpp_release call_mpp_release = NULL;
+void uvcvideo_set_mpp_release(void *fn)
+{
+	call_mpp_release = (fn_mpp_release)fn;
+}
+EXPORT_SYMBOL(uvcvideo_set_mpp_release);
+#endif
 
 #include "uvcvideo.h"
 
@@ -49,7 +59,7 @@ static inline struct uvc_buffer *uvc_vbuf_to_buffer(struct vb2_v4l2_buffer *buf)
  * This function must be called with the queue spinlock held.
  */
 static void uvc_queue_return_buffers(struct uvc_video_queue *queue,
-			       enum uvc_buffer_state state)
+				   enum uvc_buffer_state state)
 {
 	enum vb2_buffer_state vb2_state = state == UVC_BUF_STATE_ERROR
 					? VB2_BUF_STATE_ERROR
@@ -61,6 +71,12 @@ static void uvc_queue_return_buffers(struct uvc_video_queue *queue,
 							  queue);
 		list_del(&buf->queue);
 		buf->state = state;
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+		if (state == UVC_BUF_STATE_ERROR && call_mpp_release != NULL && buf->buf.vb2_buf.memory == VB2_MEMORY_USERPTR) {
+			// Note that sequence could be -1 (initialized value)
+			call_mpp_release(buf->buf.vb2_buf.index, buf->buf.sequence, 0);
+		}
+#endif
 		vb2_buffer_done(&buf->buf.vb2_buf, vb2_state);
 	}
 }
@@ -108,7 +124,7 @@ static int uvc_buffer_prepare(struct vb2_buffer *vb)
 	struct uvc_buffer *buf = uvc_vbuf_to_buffer(vbuf);
 
 	if (vb->type == V4L2_BUF_TYPE_VIDEO_OUTPUT &&
-	    vb2_get_plane_payload(vb, 0) > vb2_plane_size(vb, 0)) {
+		vb2_get_plane_payload(vb, 0) > vb2_plane_size(vb, 0)) {
 		uvc_trace(UVC_TRACE_CAPTURE, "[E] Bytes used out of bounds.\n");
 		return -EINVAL;
 	}
@@ -217,7 +233,7 @@ static const struct vb2_ops uvc_meta_queue_qops = {
 };
 
 int uvc_queue_init(struct uvc_video_queue *queue, enum v4l2_buf_type type,
-		    int drop_corrupted)
+			int drop_corrupted)
 {
 	int ret;
 
@@ -225,7 +241,11 @@ int uvc_queue_init(struct uvc_video_queue *queue, enum v4l2_buf_type type,
 	queue->queue.io_modes = VB2_MMAP | VB2_USERPTR;
 	queue->queue.drv_priv = queue;
 	queue->queue.buf_struct_size = sizeof(struct uvc_buffer);
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+	queue->queue.mem_ops = &uvc_zerocopy_vmalloc_memops;
+#else
 	queue->queue.mem_ops = &vb2_vmalloc_memops;
+#endif
 	queue->queue.timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC
 		| V4L2_BUF_FLAG_TSTAMP_SRC_SOE;
 	queue->queue.lock = &queue->mutex;
@@ -287,7 +307,7 @@ int uvc_query_buffer(struct uvc_video_queue *queue, struct v4l2_buffer *buf)
 }
 
 int uvc_create_buffers(struct uvc_video_queue *queue,
-		       struct v4l2_create_buffers *cb)
+			   struct v4l2_create_buffers *cb)
 {
 	int ret;
 
@@ -299,7 +319,7 @@ int uvc_create_buffers(struct uvc_video_queue *queue,
 }
 
 int uvc_queue_buffer(struct uvc_video_queue *queue,
-		     struct media_device *mdev, struct v4l2_buffer *buf)
+			 struct media_device *mdev, struct v4l2_buffer *buf)
 {
 	int ret;
 
@@ -311,7 +331,7 @@ int uvc_queue_buffer(struct uvc_video_queue *queue,
 }
 
 int uvc_export_buffer(struct uvc_video_queue *queue,
-		      struct v4l2_exportbuffer *exp)
+			  struct v4l2_exportbuffer *exp)
 {
 	int ret;
 
@@ -323,7 +343,7 @@ int uvc_export_buffer(struct uvc_video_queue *queue,
 }
 
 int uvc_dequeue_buffer(struct uvc_video_queue *queue, struct v4l2_buffer *buf,
-		       int nonblocking)
+			   int nonblocking)
 {
 	int ret;
 
@@ -370,7 +390,7 @@ unsigned long uvc_queue_get_unmapped_area(struct uvc_video_queue *queue,
 #endif
 
 __poll_t uvc_queue_poll(struct uvc_video_queue *queue, struct file *file,
-			    poll_table *wait)
+				poll_table *wait)
 {
 	__poll_t ret;
 
@@ -480,10 +500,22 @@ static void uvc_queue_buffer_complete(struct kref *ref)
 	struct uvc_video_queue *queue = vb2_get_drv_priv(vb->vb2_queue);
 
 	if ((queue->flags & UVC_QUEUE_DROP_CORRUPTED) && buf->error) {
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+		// 'buf->error' true means either the driver called mpp but get mem failed, or the driver have not called mpp
+		// before, thus need_send=0; 'drop_corrupted' means this buffer will be requeued without giving back to users.
+		if (call_mpp_release != NULL && buf->buf.vb2_buf.memory == VB2_MEMORY_USERPTR) {
+			call_mpp_release(vb->index, buf->buf.sequence, 0);
+		}
+#endif
 		uvc_queue_buffer_requeue(queue, buf);
 		return;
 	}
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+	if (call_mpp_release != NULL && buf->buf.vb2_buf.memory == VB2_MEMORY_USERPTR) {
+		call_mpp_release(vb->index, buf->buf.sequence, (buf->error ? 0 : 1));
+	}
+#endif
 	buf->state = buf->error ? UVC_BUF_STATE_ERROR : UVC_BUF_STATE_DONE;
 	vb2_set_plane_payload(&buf->buf.vb2_buf, 0, buf->bytesused);
 	vb2_buffer_done(&buf->buf.vb2_buf, VB2_BUF_STATE_DONE);

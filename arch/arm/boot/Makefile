@@ -12,7 +12,9 @@
 #
 
 OBJCOPYFLAGS	:=-O binary -R .comment -S
-
+ifeq ($(CONFIG_ARCH_BSP), y)
+include $(srctree)/arch/arm/mach-vendor/Makefile.boot
+endif
 ifneq ($(MACHINE),)
 include $(MACHINE)/Makefile.boot
 endif

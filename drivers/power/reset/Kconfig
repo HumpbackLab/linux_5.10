@@ -99,6 +99,13 @@ config POWER_RESET_HISI
 	help
 	  Reboot support for Hisilicon boards.
 
+if ARCH_BSP
+config POWER_RESET_BSP
+	bool "Vendor power-off driver"
+	help
+	  Reboot support for Vendor boards.
+endif
+
 config POWER_RESET_LINKSTATION
 	tristate "Buffalo LinkStation power-off driver"
 	depends on ARCH_MVEBU || COMPILE_TEST

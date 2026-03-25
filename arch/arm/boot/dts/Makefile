@@ -1410,3 +1410,16 @@ dtb-$(CONFIG_ARCH_ASPEED) += \
 	aspeed-bmc-opp-zaius.dtb \
 	aspeed-bmc-portwell-neptune.dtb \
 	aspeed-bmc-quanta-q71l.dtb
+
+ifdef CONFIG_ARCH_BSP
+dtb-$(CONFIG_ARCH_HI3516CV610) += \
+	hi3516cv610-demb.dtb \
+	hi3516cv610-demb-flash.dtb \
+	hi3516cv610-demb-emmc.dtb
+dtb-$(CONFIG_ARCH_HI3516CV608) += \
+	hi3516cv608-demb.dtb \
+	hi3516cv608-demb-flash.dtb \
+	hi3516cv608-demb-emmc.dtb
+dtb-$(CONFIG_ARCH_HI3511CV100) += \
+	hi3511cv100-demb.dtb
+endif

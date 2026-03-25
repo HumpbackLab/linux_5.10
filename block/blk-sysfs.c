@@ -881,6 +881,14 @@ int blk_register_queue(struct gendisk *disk)
 	mutex_lock(&q->sysfs_dir_lock);
 
 	ret = kobject_add(&q->kobj, kobject_get(&dev->kobj), "%s", "queue");
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_SYSFS_MINI_OPT
+	q->kobj.sysfs_file_suppress = 1;
+#endif
+#ifdef CONFIG_KUEVENT_MINI_OPT
+	q->kobj.uevent_suppress = 1;
+#endif
+#endif
 	if (ret < 0) {
 		blk_trace_remove_sysfs(dev);
 		goto unlock;

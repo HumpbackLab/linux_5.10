@@ -303,6 +303,9 @@ void __show_regs(struct pt_regs *regs)
 		pr_cont("\n");
 	}
 }
+#ifdef CONFIG_ARCH_BSP
+EXPORT_SYMBOL(__show_regs);
+#endif
 
 void show_regs(struct pt_regs * regs)
 {
@@ -738,4 +741,8 @@ int arch_elf_adjust_prot(int prot, const struct arch_elf_state *state,
 
 	return prot;
 }
+#endif
+#ifdef CONFIG_ARCH_BSP
+EXPORT_SYMBOL(put_task_stack);
+EXPORT_SYMBOL(__entry_task);
 #endif

@@ -18,6 +18,14 @@
 
 #include <asm/div64.h>
 
+#ifdef CONFIG_ARCH_BSP
+#define MTD_ERASE_PENDING	0x01
+#define MTD_ERASING		0x02
+#define MTD_ERASE_SUSPEND	0x04
+#define MTD_ERASE_DONE		0x08
+#define MTD_ERASE_FAILED	0x10
+#endif
+
 #define MTD_FAIL_ADDR_UNKNOWN -1LL
 
 struct mtd_info;
@@ -28,9 +36,22 @@ struct mtd_info;
  * or was not specific to any particular block.
  */
 struct erase_info {
+#ifdef CONFIG_ARCH_BSP
+	struct mtd_info *mtd;
+#endif
 	uint64_t addr;
 	uint64_t len;
 	uint64_t fail_addr;
+#ifdef CONFIG_ARCH_BSP
+	u_long time;
+	u_long retries;
+	unsigned dev;
+	unsigned cell;
+	void (*callback) (struct erase_info *self);
+	u_long priv;
+	u_char state;
+	struct erase_info *next;
+#endif
 };
 
 struct mtd_erase_region_info {
@@ -314,6 +335,12 @@ struct mtd_info {
 	int (*_point) (struct mtd_info *mtd, loff_t from, size_t len,
 		       size_t *retlen, void **virt, resource_size_t *phys);
 	int (*_unpoint) (struct mtd_info *mtd, loff_t from, size_t len);
+#ifdef CONFIG_ARCH_BSP
+	unsigned long (*_get_unmapped_area) (struct mtd_info *mtd,
+					     unsigned long len,
+					     unsigned long offset,
+					     unsigned long flags);
+#endif
 	int (*_read) (struct mtd_info *mtd, loff_t from, size_t len,
 		      size_t *retlen, u_char *buf);
 	int (*_write) (struct mtd_info *mtd, loff_t to, size_t len,
@@ -361,7 +388,12 @@ struct mtd_info {
 	 * action if required to ensure writes go through
 	 */
 	bool oops_panic_write;
-
+#ifdef CONFIG_ARCH_BSP
+	/* Backing device capabilities for this device
+	 * - provides mmap capabilities
+	 */
+	struct backing_dev_info *backing_dev_info;
+#endif
 	struct notifier_block reboot_notifier;  /* default mode before reboot */
 
 	/* ECC status information */
@@ -454,13 +486,19 @@ static inline void mtd_set_of_node(struct mtd_info *mtd,
 				   struct device_node *np)
 {
 	mtd->dev.of_node = np;
+#ifndef CONFIG_ARCH_BSP
 	if (!mtd->name)
 		of_property_read_string(np, "label", &mtd->name);
+#endif
 }
 
 static inline struct device_node *mtd_get_of_node(struct mtd_info *mtd)
 {
+#ifdef CONFIG_ARCH_BSP
+	return mtd->dev.of_node;
+#else
 	return dev_of_node(&mtd->dev);
+#endif
 }
 
 static inline u32 mtd_oobavail(struct mtd_info *mtd, struct mtd_oob_ops *ops)
@@ -578,6 +616,7 @@ static inline uint32_t mtd_mod_by_eb(uint64_t sz, struct mtd_info *mtd)
 	return do_div(sz, mtd->erasesize);
 }
 
+#ifndef CONFIG_ARCH_BSP
 /**
  * mtd_align_erase_req - Adjust an erase request to align things on eraseblock
  *			 boundaries.
@@ -605,6 +644,7 @@ static inline void mtd_align_erase_req(struct mtd_info *mtd,
 	if (mod)
 		req->len += mtd->erasesize - mod;
 }
+#endif
 
 static inline uint32_t mtd_div_by_ws(uint64_t sz, struct mtd_info *mtd)
 {
@@ -689,6 +729,10 @@ struct mtd_notifier {
 extern void register_mtd_user (struct mtd_notifier *new);
 extern int unregister_mtd_user (struct mtd_notifier *old);
 void *mtd_kmalloc_up_to(const struct mtd_info *mtd, size_t *size);
+
+#ifdef CONFIG_ARCH_BSP
+void mtd_erase_callback(struct erase_info *instr);
+#endif
 
 static inline int mtd_is_bitflip(int err) {
 	return err == -EUCLEAN;

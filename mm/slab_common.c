@@ -410,6 +410,11 @@ kmem_cache_create(const char *name, unsigned int size, unsigned int align,
 }
 EXPORT_SYMBOL(kmem_cache_create);
 
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_SYSFS_SLAB_MINI_OPT
+#undef SLAB_SUPPORTS_SYSFS
+#endif
+#endif
 static void slab_caches_to_rcu_destroy_workfn(struct work_struct *work)
 {
 	LIST_HEAD(to_destroy);

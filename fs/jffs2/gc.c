@@ -196,6 +196,7 @@ int jffs2_garbage_collect_pass(struct jffs2_sb_info *c)
 			continue;
 		}
 		switch(ic->state) {
+		case INO_STATE_CLEARING:
 		case INO_STATE_CHECKEDABSENT:
 		case INO_STATE_PRESENT:
 			spin_unlock(&c->inocache_lock);

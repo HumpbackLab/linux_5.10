@@ -25,6 +25,10 @@ obj-$(CONFIG_PHYLINK)		+= phylink.o
 obj-$(CONFIG_PHYLIB)		+= libphy.o
 
 obj-$(CONFIG_NETWORK_PHY_TIMESTAMPING) += mii_timestamper.o
+ifneq ($(CONFIG_ARCH_BSP), )
+obj-$(CONFIG_MDIO_VENDOR_GEMAC)	+= mdio_gemac.o
+obj-$(CONFIG_MDIO_VENDOR_FEMAC)	+= mdio_bsp_femac.o
+endif
 
 obj-$(CONFIG_SFP)		+= sfp.o
 sfp-obj-$(CONFIG_SFP)		+= sfp-bus.o

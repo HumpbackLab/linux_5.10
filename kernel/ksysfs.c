@@ -194,6 +194,7 @@ extern const void __start_notes __weak;
 extern const void __stop_notes __weak;
 #define	notes_size (&__stop_notes - &__start_notes)
 
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_MINI_OPT)
 static ssize_t notes_read(struct file *filp, struct kobject *kobj,
 			  struct bin_attribute *bin_attr,
 			  char *buf, loff_t off, size_t count)
@@ -209,6 +210,7 @@ static struct bin_attribute notes_attr __ro_after_init  = {
 	},
 	.read = &notes_read,
 };
+#endif
 
 struct kobject *kernel_kobj;
 EXPORT_SYMBOL_GPL(kernel_kobj);
@@ -254,17 +256,21 @@ static int __init ksysfs_init(void)
 	if (error)
 		goto kset_exit;
 
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_MINI_OPT)
 	if (notes_size > 0) {
 		notes_attr.size = notes_size;
 		error = sysfs_create_bin_file(kernel_kobj, &notes_attr);
 		if (error)
 			goto group_exit;
 	}
+#endif
 
 	return 0;
 
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_MINI_OPT)
 group_exit:
 	sysfs_remove_group(kernel_kobj, &kernel_attr_group);
+#endif
 kset_exit:
 	kobject_put(kernel_kobj);
 exit:

@@ -750,6 +750,17 @@ source "arch/arm/mach-zx/Kconfig"
 
 source "arch/arm/mach-zynq/Kconfig"
 
+config ARCH_BSP
+	bool "Vendor SoC Family"
+	select ARM_AMBA
+	select ARM_GIC if ARCH_MULTI_V7
+	select POWER_RESET
+	select POWER_SUPPLY
+
+if ARCH_BSP
+source "arch/arm/mach-vendor/Kconfig"
+endif
+
 # ARMv7-M architecture
 config ARCH_EFM32
 	bool "Energy Micro efm32"

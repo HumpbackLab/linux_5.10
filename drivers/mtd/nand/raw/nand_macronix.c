@@ -185,6 +185,7 @@ static void macronix_nand_fix_broken_get_timings(struct nand_chip *chip)
  * disabled. Lock/unlock protection area can be partition according to
  * protection bits, i.e. upper 1/2 locked, upper 1/4 locked and so on.
  */
+
 static int mxic_nand_lock(struct nand_chip *chip, loff_t ofs, uint64_t len)
 {
 	u8 feature[ONFI_SUBFEATURE_PARAM_LEN];
@@ -238,14 +239,12 @@ static void macronix_nand_block_protection_support(struct nand_chip *chip)
 			     ONFI_FEATURE_ADDR_MXIC_PROTECTION, 1);
 		return;
 	}
-
 	bitmap_set(chip->parameters.set_feature_list,
 		   ONFI_FEATURE_ADDR_MXIC_PROTECTION, 1);
 
 	chip->ops.lock_area = mxic_nand_lock;
 	chip->ops.unlock_area = mxic_nand_unlock;
 }
-
 static int nand_power_down_op(struct nand_chip *chip)
 {
 	int ret;
@@ -260,7 +259,6 @@ static int nand_power_down_op(struct nand_chip *chip)
 		ret = nand_exec_op(chip, &op);
 		if (ret)
 			return ret;
-
 	} else {
 		chip->legacy.cmdfunc(chip, MXIC_CMD_POWER_DOWN, -1, -1);
 	}
@@ -318,6 +316,7 @@ static void macronix_nand_deep_power_down_support(struct nand_chip *chip)
 
 static int macronix_nand_init(struct nand_chip *chip)
 {
+
 	if (nand_is_slc(chip))
 		chip->options |= NAND_BBM_FIRSTPAGE | NAND_BBM_SECONDPAGE;
 
@@ -325,7 +324,6 @@ static int macronix_nand_init(struct nand_chip *chip)
 	macronix_nand_onfi_init(chip);
 	macronix_nand_block_protection_support(chip);
 	macronix_nand_deep_power_down_support(chip);
-
 	return 0;
 }
 

@@ -260,6 +260,7 @@ syscall_list() {
 		echo "#endif"
 	done
 }
-
+#ifndef CONFIG_ARCH_BSP
 (ignore_list && syscall_list $(dirname $0)/../arch/x86/entry/syscalls/syscall_32.tbl) | \
 $* -E -x c - > /dev/null
+#endif

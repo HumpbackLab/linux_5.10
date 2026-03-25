@@ -19,6 +19,10 @@
 
 #include <linux/mmc/host.h>
 
+#ifdef CONFIG_ARCH_BSP
+#include "sdhci_complement.h"
+#endif
+
 /*
  * Controller registers
  */
@@ -185,7 +189,11 @@
 #define   SDHCI_CTRL_UHS_SDR50		0x0002
 #define   SDHCI_CTRL_UHS_SDR104		0x0003
 #define   SDHCI_CTRL_UHS_DDR50		0x0004
+#ifdef CONFIG_ARCH_BSP
+#define   SDHCI_CTRL_HS400		0x0007
+#else
 #define   SDHCI_CTRL_HS400		0x0005 /* Non-standard */
+#endif
 #define  SDHCI_CTRL_VDD_180		0x0008
 #define  SDHCI_CTRL_DRV_TYPE_MASK	0x0030
 #define   SDHCI_CTRL_DRV_TYPE_B		0x0000
@@ -609,7 +617,11 @@ struct sdhci_host {
 	u32			adma_table_cnt;
 
 	u64			data_timeout;
-
+#ifdef CONFIG_ARCH_BSP
+	bool				is_tuning;
+	unsigned int		error_count;
+	struct card_info 	c_info;
+#endif
 	unsigned long private[] ____cacheline_aligned;
 };
 
@@ -657,6 +669,11 @@ struct sdhci_ops {
 	void	(*request_done)(struct sdhci_host *host,
 				struct mmc_request *mrq);
 	void    (*dump_vendor_regs)(struct sdhci_host *host);
+#ifdef CONFIG_ARCH_BSP
+	void	(*init)(struct sdhci_host *host);
+	int	(*signal_voltage_switch)(struct sdhci_host *host,
+					       struct mmc_ios *ios);
+#endif
 };
 
 #ifdef CONFIG_MMC_SDHCI_IO_ACCESSORS

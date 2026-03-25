@@ -184,11 +184,32 @@ static void wq_wakeup(struct optee_wait_queue *wq, u32 key)
 		complete(&w->c);
 }
 
+#ifdef CONFIG_ARCH_BSP
+static u32 wq_sleep_timeout(struct optee_wait_queue *wq, u32 key, u32 timeout_ms)
+{
+	struct wq_entry *w = wq_entry_get(wq, key);
+	unsigned long timeout = msecs_to_jiffies(timeout_ms);
+	u32 time_left = 0;
+
+	if (w) {
+		time_left = wait_for_completion_timeout(&w->c, timeout);
+		mutex_lock(&wq->mu);
+		list_del(&w->link);
+		mutex_unlock(&wq->mu);
+		kfree(w);
+	}
+
+	return jiffies_to_msecs(time_left);
+}
+#endif
+
 static void handle_rpc_func_cmd_wq(struct optee *optee,
 				   struct optee_msg_arg *arg)
 {
+#ifndef CONFIG_ARCH_BSP
 	if (arg->num_params != 1)
 		goto bad;
+#endif
 
 	if ((arg->params[0].attr & OPTEE_MSG_ATTR_TYPE_MASK) !=
 			OPTEE_MSG_ATTR_TYPE_VALUE_INPUT)
@@ -196,11 +217,35 @@ static void handle_rpc_func_cmd_wq(struct optee *optee,
 
 	switch (arg->params[0].u.value.a) {
 	case OPTEE_MSG_RPC_WAIT_QUEUE_SLEEP:
+#ifdef CONFIG_ARCH_BSP
+		if (arg->num_params != 1) {
+			goto bad;
+		}
+#endif
 		wq_sleep(&optee->wait_queue, arg->params[0].u.value.b);
 		break;
 	case OPTEE_MSG_RPC_WAIT_QUEUE_WAKEUP:
+#ifdef CONFIG_ARCH_BSP
+		if (arg->num_params != 1) {
+			goto bad;
+		}
+#endif
 		wq_wakeup(&optee->wait_queue, arg->params[0].u.value.b);
+
 		break;
+#ifdef CONFIG_ARCH_BSP
+	case OPTEE_MSG_RPC_WAIT_QUEUE_SLEEP_TIMEOUT:
+	if (arg->num_params != 2) {
+		goto bad;
+	}
+	if ((arg->params[1].attr & OPTEE_MSG_ATTR_TYPE_MASK) !=
+                    OPTEE_MSG_ATTR_TYPE_VALUE_OUTPUT) {
+		goto bad;
+	}
+	arg->params[1].u.value.a = wq_sleep_timeout(&optee->wait_queue,
+                        arg->params[0].u.value.b, arg->params[0].u.value.c);
+		break;
+#endif
 	default:
 		goto bad;
 	}

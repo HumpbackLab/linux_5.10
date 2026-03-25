@@ -46,6 +46,9 @@
 #include <linux/dma-mapping.h>
 
 #include "hub.h"
+#ifdef CONFIG_ARCH_BSP
+#include "usbver.h"
+#endif
 
 const char *usbcore_name = "usbcore";
 
@@ -1081,6 +1084,9 @@ static int __init usb_init(void)
 		pr_info("%s: USB support disabled\n", usbcore_name);
 		return 0;
 	}
+#ifdef CONFIG_ARCH_BSP
+	usb_version_report();
+#endif
 	usb_init_pool_max();
 
 	usb_debugfs_init();

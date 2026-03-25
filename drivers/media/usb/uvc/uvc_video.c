@@ -21,6 +21,19 @@
 
 #include "uvcvideo.h"
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+#include "uvc_zerocopy.h"
+#define CONFIG_DMA_NONCOHERENT
+
+static fn_mpp_get_mem call_mpp_get_mem = NULL;
+void uvcvideo_set_mpp_get_mem(void *fn)
+{
+	call_mpp_get_mem = (fn_mpp_get_mem)fn;
+}
+EXPORT_SYMBOL(uvcvideo_set_mpp_get_mem);
+
+#endif
+
 /* ------------------------------------------------------------------------
  * UVC Controls
  */
@@ -33,7 +46,7 @@ static int __uvc_query_ctrl(struct uvc_device *dev, u8 query, u8 unit,
 	unsigned int pipe;
 
 	pipe = (query & 0x80) ? usb_rcvctrlpipe(dev->udev, 0)
-			      : usb_sndctrlpipe(dev->udev, 0);
+				  : usb_sndctrlpipe(dev->udev, 0);
 	type |= (query & 0x80) ? USB_DIR_IN : USB_DIR_OUT;
 
 	return usb_control_msg(dev->udev, pipe, query, type, cs << 8,
@@ -86,8 +99,8 @@ int uvc_query_ctrl(struct uvc_device *dev, u8 query, u8 unit,
 	tmp = *(u8 *)data;
 
 	ret = __uvc_query_ctrl(dev, UVC_GET_CUR, 0, intfnum,
-			       UVC_VC_REQUEST_ERROR_CODE_CONTROL, data, 1,
-			       UVC_CTRL_CONTROL_TIMEOUT);
+				   UVC_VC_REQUEST_ERROR_CODE_CONTROL, data, 1,
+				   UVC_CTRL_CONTROL_TIMEOUT);
 
 	error = *(u8 *)data;
 	*(u8 *)data = tmp;
@@ -149,7 +162,7 @@ static void uvc_fixup_video_ctrl(struct uvc_streaming *stream,
 	 * MCU: 20.02.19, FPGA: 67
 	 */
 	if (usb_match_one_id(stream->dev->intf, &elgato_cam_link_4k) &&
-	    ctrl->bmHint > 255) {
+		ctrl->bmHint > 255) {
 		u8 corrected_format_index = ctrl->bmHint >> 8;
 
 		/* uvc_dbg(stream->dev, VIDEO,
@@ -181,8 +194,8 @@ static void uvc_fixup_video_ctrl(struct uvc_streaming *stream,
 		return;
 
 	if (!(format->flags & UVC_FMT_FLAG_COMPRESSED) ||
-	     (ctrl->dwMaxVideoFrameSize == 0 &&
-	      stream->dev->uvc_version < 0x0110))
+		 (ctrl->dwMaxVideoFrameSize == 0 &&
+		  stream->dev->uvc_version < 0x0110))
 		ctrl->dwMaxVideoFrameSize =
 			frame->dwMaxVideoFrameBufferSize;
 
@@ -195,8 +208,8 @@ static void uvc_fixup_video_ctrl(struct uvc_streaming *stream,
 		ctrl->dwMaxPayloadTransferSize &= ~0xffff0000;
 
 	if (!(format->flags & UVC_FMT_FLAG_COMPRESSED) &&
-	    stream->dev->quirks & UVC_QUIRK_FIX_BANDWIDTH &&
-	    stream->intf->num_altsetting > 1) {
+		stream->dev->quirks & UVC_QUIRK_FIX_BANDWIDTH &&
+		stream->intf->num_altsetting > 1) {
 		u32 interval;
 		u32 bandwidth;
 
@@ -439,7 +452,7 @@ done:
 }
 
 static int uvc_commit_video(struct uvc_streaming *stream,
-			    struct uvc_streaming_control *probe)
+				struct uvc_streaming_control *probe)
 {
 	return uvc_set_video_ctrl(stream, probe, 0);
 }
@@ -458,7 +471,7 @@ static inline ktime_t uvc_video_get_time(void)
 
 static void
 uvc_video_clock_decode(struct uvc_streaming *stream, struct uvc_buffer *buf,
-		       const u8 *data, int len)
+			   const u8 *data, int len)
 {
 	struct uvc_clock_sample *sample;
 	unsigned int header_size;
@@ -581,7 +594,7 @@ static int uvc_video_clock_init(struct uvc_streaming *stream)
 	clock->size = 32;
 
 	clock->samples = kmalloc_array(clock->size, sizeof(*clock->samples),
-				       GFP_KERNEL);
+					   GFP_KERNEL);
 	if (clock->samples == NULL)
 		return -ENOMEM;
 
@@ -685,8 +698,8 @@ static u16 uvc_video_clock_host_sof(const struct uvc_clock_sample *sample)
  * timestamp of the sliding window to 1s.
  */
 void uvc_video_clock_update(struct uvc_streaming *stream,
-			    struct vb2_v4l2_buffer *vbuf,
-			    struct uvc_buffer *buf)
+				struct vb2_v4l2_buffer *vbuf,
+				struct uvc_buffer *buf)
 {
 	struct uvc_clock *clock = &stream->clock;
 	struct uvc_clock_sample *first;
@@ -802,7 +815,7 @@ static void uvc_video_stats_decode(struct uvc_streaming *stream,
 	u32 pts;
 
 	if (stream->stats.stream.nb_frames == 0 &&
-	    stream->stats.frame.nb_packets == 0)
+		stream->stats.frame.nb_packets == 0)
 		stream->stats.stream.start_ts = ktime_get();
 
 	switch (data[1] & (UVC_STREAM_PTS | UVC_STREAM_SCR)) {
@@ -872,7 +885,7 @@ static void uvc_video_stats_decode(struct uvc_streaming *stream,
 	if (has_scr) {
 		/* Expand the SOF counter to 32 bits and store its value. */
 		if (stream->stats.stream.nb_frames > 0 ||
-		    stream->stats.frame.nb_scr > 0)
+			stream->stats.frame.nb_scr > 0)
 			stream->stats.stream.scr_sof_count +=
 				(scr_sof - stream->stats.stream.scr_sof) % 2048;
 		stream->stats.stream.scr_sof = scr_sof;
@@ -939,7 +952,7 @@ static void uvc_video_stats_update(struct uvc_streaming *stream)
 }
 
 size_t uvc_video_stats_dump(struct uvc_streaming *stream, char *buf,
-			    size_t size)
+				size_t size)
 {
 	unsigned int scr_sof_freq;
 	unsigned int duration;
@@ -952,7 +965,7 @@ size_t uvc_video_stats_dump(struct uvc_streaming *stream, char *buf,
 				  stream->stats.stream.start_ts);
 	if (duration != 0)
 		scr_sof_freq = stream->stats.stream.scr_sof_count * 1000
-			     / duration;
+				 / duration;
 	else
 		scr_sof_freq = 0;
 
@@ -1085,14 +1098,16 @@ static int uvc_video_decode_start(struct uvc_streaming *stream,
 	 * when the EOF bit is set to force synchronisation on the next packet.
 	 */
 	if (buf->state != UVC_BUF_STATE_ACTIVE) {
+#if !defined(CONFIG_ARCH_BSP) || !defined(UVC_HOST_SLICE_MODE)
 		if (fid == stream->last_fid) {
 			uvc_trace(UVC_TRACE_FRAME, "Dropping payload (out of "
 				"sync).\n");
 			if ((stream->dev->quirks & UVC_QUIRK_STREAM_NO_FID) &&
-			    (data[1] & UVC_STREAM_EOF))
+				(data[1] & UVC_STREAM_EOF))
 				stream->last_fid ^= UVC_STREAM_FID;
 			return -ENODATA;
 		}
+#endif
 
 		buf->buf.field = V4L2_FIELD_NONE;
 		buf->buf.sequence = stream->sequence;
@@ -1144,6 +1159,14 @@ static void uvc_video_copy_data_work(struct work_struct *work)
 	for (i = 0; i < uvc_urb->async_operations; i++) {
 		struct uvc_copy_op *op = &uvc_urb->copy_operations[i];
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+		/* ignore those get-mem failed buffers. */
+		if (op->buf->buf.vb2_buf.memory == VB2_MEMORY_USERPTR && op->buf->zerocopy_mem.success == 0) {
+			uvc_queue_buffer_release(op->buf);
+			continue;
+		}
+#endif
+
 		memcpy(op->dst, op->src, op->len);
 
 		/* Release reference taken on this buffer. */
@@ -1156,12 +1179,110 @@ static void uvc_video_copy_data_work(struct work_struct *work)
 			   ret);
 }
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+static void uvc_video_do_decode_mpp_data(struct uvc_urb *uvc_urb, struct uvc_buffer *buf, const u8 *data,
+										 unsigned int len, uintptr_t mem, unsigned int mem_max)
+{
+	unsigned int active_op = uvc_urb->async_operations;
+	struct uvc_copy_op *op = &uvc_urb->copy_operations[active_op];
+	unsigned int maxlen;
+
+	if (len == 0) {
+		return;
+	}
+
+	maxlen = min_t(unsigned int, mem_max, buf->length - buf->bytesused);
+
+	/* Take a buffer reference for async work. */
+	kref_get(&buf->ref);
+
+	op->buf = buf;
+	op->src = data;
+	op->dst = (void *)mem;
+	op->len = min_t(unsigned int, len, maxlen);
+
+	buf->bytesused += op->len;
+
+	/* Complete the current frame if the buffer size was exceeded. */
+	if (len > maxlen) {
+		uvc_trace(UVC_TRACE_FRAME, "Frame complete (overflow).\n");
+		buf->error = 1;
+		buf->state = UVC_BUF_STATE_READY;
+	}
+
+	uvc_urb->async_operations++;
+}
+
+static void uvc_video_decode_mpp_data(struct uvc_urb *uvc_urb, struct uvc_buffer *buf, const u8 *data, int len)
+{
+	unsigned int data_len;          /* to replace the original 'op->len' for pre-processing */
+	uintptr_t mem_start = 0;        /* mem_start of 'op->dst', either subsidiary addr or frame addr */
+	unsigned int mem_used = 0;      /* offset from 'op->dst' to mem_start */
+	unsigned int mem_max = 0;       /* max bytes remaining for mem of 'op->dst' */
+	unsigned int decode_len;        /* length of data passed to 'uvc_video_do_decode_mpp_data' */
+	unsigned int decode_offset = 0; /* offset of data passed to 'uvc_video_do_decode_mpp_data' */
+
+	if (len <= 0) {
+		return;
+	}
+
+	data_len = min_t(unsigned int, len, (buf->length - buf->bytesused));
+
+	/* buf->byteused 0 means start of a frame, get mem from mpp */
+	if (buf->bytesused == 0) {
+		if (call_mpp_get_mem != NULL &&
+			call_mpp_get_mem(data, data_len, buf->buf.vb2_buf.index, buf->buf.sequence, &buf->zerocopy_mem) == 0) {
+			buf->zerocopy_mem.success = 1;
+		} else {
+			uvc_trace(UVC_TRACE_FRAME, "callback is unset or call_mpp_get_mem error.\n");
+			buf->error = 1; /* buffer will be requeued, check 'uvc_queue_buffer_release' */
+			buf->zerocopy_mem.success = 0;
+		}
+	}
+
+	if (buf->zerocopy_mem.success == 0) {
+		uvc_video_do_decode_mpp_data(uvc_urb, buf, data, len, 0, buf->length - buf->bytesused);
+	} else {
+		if (buf->bytesused < buf->zerocopy_mem.subsidiary_info_size) {
+			mem_start = buf->zerocopy_mem.subsidiary_info_addr;
+			mem_used = buf->bytesused;
+			mem_max = buf->zerocopy_mem.subsidiary_info_size - mem_used;
+			decode_len = min_t(unsigned int, data_len, mem_max);
+
+			uvc_video_do_decode_mpp_data(uvc_urb, buf, data, decode_len, mem_start + mem_used, mem_max);
+			decode_offset = decode_len;
+			data_len -= decode_len;
+		}
+
+		/*
+		 * Evaluate condition again rather than using 'else {}', because
+		 * 'buf->bytesused' might have changed after 'uvc_video_do_decode_mpp_data'.
+		 */
+		if (buf->bytesused >= buf->zerocopy_mem.subsidiary_info_size) {
+			mem_start = buf->zerocopy_mem.frame_addr;
+			mem_used = buf->bytesused - buf->zerocopy_mem.subsidiary_info_size;
+			mem_max = buf->zerocopy_mem.frame_size - mem_used;
+			decode_len = min_t(unsigned int, data_len, mem_max);
+
+			uvc_video_do_decode_mpp_data(uvc_urb, buf, data + decode_offset, decode_len, mem_start + mem_used, mem_max);
+		}
+	}
+}
+#endif
+
 static void uvc_video_decode_data(struct uvc_urb *uvc_urb,
 		struct uvc_buffer *buf, const u8 *data, int len)
 {
 	unsigned int active_op = uvc_urb->async_operations;
 	struct uvc_copy_op *op = &uvc_urb->copy_operations[active_op];
 	unsigned int maxlen;
+
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+	if (buf->buf.vb2_buf.memory == VB2_MEMORY_USERPTR) {
+		uvc_video_decode_mpp_data(uvc_urb, buf, data, len);
+		return;
+	}
+#endif
 
 	if (len <= 0)
 		return;
@@ -1188,6 +1309,37 @@ static void uvc_video_decode_data(struct uvc_urb *uvc_urb,
 	uvc_urb->async_operations++;
 }
 
+#if defined(CONFIG_ARCH_BSP) && defined(UVC_HOST_SLICE_MODE)
+#define UVC_STREAM_RES_FLAG	0x80000000
+#define UVC_STREAM_EOF_FLAG	0x40000000
+static void uvc_video_decode_end(struct uvc_streaming *stream,
+		struct uvc_buffer *buf, const u8 *data, int len)
+{
+	u8 is_eof = (data[1] & UVC_STREAM_EOF) ? 1 : 0;
+	u8 is_res = (data[1] & UVC_STREAM_RES) ? 1 : 0;
+
+	/* Mark the buffer as done if the EOF marker is set. */
+	if ((is_eof || is_res) && buf->bytesused != 0) {
+		uvc_trace(UVC_TRACE_FRAME, "Frame complete (EOF found).\n");
+		if (data[0] == len)
+			printk(KERN_INFO"EOF in empty payload.\n");
+
+		if (is_res)
+			buf->buf.flags |= UVC_STREAM_RES_FLAG;
+		else
+			buf->buf.flags &= (~UVC_STREAM_RES_FLAG);
+
+		if (is_eof)
+			buf->buf.flags |= UVC_STREAM_EOF_FLAG;
+		else
+			buf->buf.flags &= (~UVC_STREAM_EOF_FLAG);
+
+		buf->state = UVC_BUF_STATE_READY;
+		if (stream->dev->quirks & UVC_QUIRK_STREAM_NO_FID)
+			stream->last_fid ^= UVC_STREAM_FID;
+	}
+}
+#else
 static void uvc_video_decode_end(struct uvc_streaming *stream,
 		struct uvc_buffer *buf, const u8 *data, int len)
 {
@@ -1201,6 +1353,7 @@ static void uvc_video_decode_end(struct uvc_streaming *stream,
 			stream->last_fid ^= UVC_STREAM_FID;
 	}
 }
+#endif
 
 /* Video payload encoding is handled by uvc_video_encode_header() and
  * uvc_video_encode_data(). Only bulk transfers are currently supported.
@@ -1272,7 +1425,7 @@ static void uvc_video_decode_meta(struct uvc_streaming *stream,
 		return;
 
 	if (meta_buf->length - meta_buf->bytesused <
-	    length + sizeof(meta->ns) + sizeof(meta->sof)) {
+		length + sizeof(meta->ns) + sizeof(meta->sof)) {
 		meta_buf->error = 1;
 		return;
 	}
@@ -1330,10 +1483,10 @@ static void uvc_video_decode_meta(struct uvc_streaming *stream,
  * Set error flag for incomplete buffer.
  */
 static void uvc_video_validate_buffer(const struct uvc_streaming *stream,
-				      struct uvc_buffer *buf)
+					  struct uvc_buffer *buf)
 {
 	if (stream->ctrl.dwMaxVideoFrameSize != buf->bytesused &&
-	    !(stream->cur_format->flags & UVC_FMT_FLAG_COMPRESSED))
+		!(stream->cur_format->flags & UVC_FMT_FLAG_COMPRESSED))
 		buf->error = 1;
 }
 
@@ -1464,7 +1617,7 @@ static void uvc_video_decode_bulk(struct uvc_urb *uvc_urb,
 	 * a payload size equal to the maximum) and process the header again.
 	 */
 	if (urb->actual_length < urb->transfer_buffer_length ||
-	    stream->bulk.payload_size >= stream->bulk.max_payload_size) {
+		stream->bulk.payload_size >= stream->bulk.max_payload_size) {
 		if (!stream->bulk.skip_payload && buf != NULL) {
 			uvc_video_decode_end(stream, buf, stream->bulk.header,
 				stream->bulk.payload_size);
@@ -1508,7 +1661,7 @@ static void uvc_video_encode_bulk(struct uvc_urb *uvc_urb,
 	len -= ret;
 
 	if (buf->bytesused == stream->queue.buf_used ||
-	    stream->bulk.payload_size == stream->bulk.max_payload_size) {
+		stream->bulk.payload_size == stream->bulk.max_payload_size) {
 		if (buf->bytesused == stream->queue.buf_used) {
 			stream->queue.buf_used = 0;
 			buf->state = UVC_BUF_STATE_READY;
@@ -1562,7 +1715,7 @@ static void uvc_video_complete(struct urb *urb)
 		spin_lock_irqsave(&qmeta->irqlock, flags);
 		if (!list_empty(&qmeta->irqqueue))
 			buf_meta = list_first_entry(&qmeta->irqqueue,
-						    struct uvc_buffer, queue);
+							struct uvc_buffer, queue);
 		spin_unlock_irqrestore(&qmeta->irqlock, flags);
 	}
 
@@ -1651,7 +1804,7 @@ static int uvc_alloc_urb_buffers(struct uvc_streaming *stream,
 				gfp_flags | __GFP_NOWARN, &uvc_urb->dma);
 #else
 			uvc_urb->buffer =
-			    kmalloc(stream->urb_size, gfp_flags | __GFP_NOWARN);
+				kmalloc(stream->urb_size, gfp_flags | __GFP_NOWARN);
 #endif
 			if (!uvc_urb->buffer) {
 				uvc_free_urb_buffers(stream);
@@ -1678,7 +1831,7 @@ static int uvc_alloc_urb_buffers(struct uvc_streaming *stream,
  * Uninitialize isochronous/bulk URBs and free transfer buffers.
  */
 static void uvc_video_stop_transfer(struct uvc_streaming *stream,
-				    int free_buffers)
+					int free_buffers)
 {
 	struct uvc_urb *uvc_urb;
 
@@ -1810,10 +1963,10 @@ static int uvc_init_video_bulk(struct uvc_streaming *stream,
 
 	if (usb_endpoint_dir_in(&ep->desc))
 		pipe = usb_rcvbulkpipe(stream->dev->udev,
-				       ep->desc.bEndpointAddress);
+					   ep->desc.bEndpointAddress);
 	else
 		pipe = usb_sndbulkpipe(stream->dev->udev,
-				       ep->desc.bEndpointAddress);
+					   ep->desc.bEndpointAddress);
 
 	if (stream->type == V4L2_BUF_TYPE_VIDEO_OUTPUT)
 		size = 0;
@@ -1842,7 +1995,7 @@ static int uvc_init_video_bulk(struct uvc_streaming *stream,
  * Initialize isochronous/bulk URBs and allocate transfer buffers.
  */
 static int uvc_video_start_transfer(struct uvc_streaming *stream,
-				    gfp_t gfp_flags)
+					gfp_t gfp_flags)
 {
 	struct usb_interface *intf = stream->intf;
 	struct usb_host_endpoint *ep;

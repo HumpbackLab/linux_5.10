@@ -116,6 +116,9 @@ int notrace unwind_frame(struct task_struct *tsk, struct stackframe *frame)
 	return 0;
 }
 NOKPROBE_SYMBOL(unwind_frame);
+#ifdef CONFIG_ARCH_BSP
+EXPORT_SYMBOL(unwind_frame);
+#endif
 
 void notrace walk_stackframe(struct task_struct *tsk, struct stackframe *frame,
 			     bool (*fn)(void *, unsigned long), void *data)

@@ -58,6 +58,12 @@ enum {
 struct pwm_state {
 	u64 period;
 	u64 duty_cycle;
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_ARCH_HI3519DV500_FAMILY
+	u64 duty_cycle1;
+	u64 duty_cycle2;
+#endif /* CONFIG_ARCH_HI3519DV500_FAMILY */
+#endif /* CONFIG_ARCH_BSP */
 	enum pwm_polarity polarity;
 	bool enabled;
 };

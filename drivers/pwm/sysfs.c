@@ -14,6 +14,12 @@
 #include <linux/kdev_t.h>
 #include <linux/pwm.h>
 
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_ARCH_HI3519DV500_FAMILY
+#include <linux/securec.h>
+#endif /* CONFIG_ARCH_HI3519DV500_FAMILY */
+#endif /* CONFIG_ARCH_BSP */
+
 struct pwm_export {
 	struct device child;
 	struct pwm_device *pwm;
@@ -102,6 +108,80 @@ static ssize_t duty_cycle_store(struct device *child,
 
 	return ret ? : size;
 }
+
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_ARCH_HI3519DV500_FAMILY
+static ssize_t duty_cycle1_show(struct device *child,
+			       struct device_attribute *attr,
+			       char *buf)
+{
+	const struct pwm_device *pwm = child_to_pwm_device(child);
+	struct pwm_state state;
+
+	pwm_get_state(pwm, &state);
+
+	return sprintf_s(buf, sizeof(buf), "%llu\n", state.duty_cycle1);
+}
+
+static ssize_t duty_cycle1_store(struct device *child,
+				struct device_attribute *attr,
+				const char *buf, size_t size)
+{
+	struct pwm_export *export = child_to_pwm_export(child);
+	struct pwm_device *pwm = export->pwm;
+	struct pwm_state state;
+	u64 val;
+	int ret;
+
+	ret = kstrtou64(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	mutex_lock(&export->lock);
+	pwm_get_state(pwm, &state);
+	state.duty_cycle1 = val;
+	ret = pwm_apply_state(pwm, &state);
+	mutex_unlock(&export->lock);
+
+	return ret ? : size;
+}
+
+static ssize_t duty_cycle2_show(struct device *child,
+			       struct device_attribute *attr,
+			       char *buf)
+{
+	const struct pwm_device *pwm = child_to_pwm_device(child);
+	struct pwm_state state;
+
+	pwm_get_state(pwm, &state);
+
+	return sprintf_s(buf, sizeof(buf), "%llu\n", state.duty_cycle2);
+}
+
+static ssize_t duty_cycle2_store(struct device *child,
+				struct device_attribute *attr,
+				const char *buf, size_t size)
+{
+	struct pwm_export *export = child_to_pwm_export(child);
+	struct pwm_device *pwm = export->pwm;
+	struct pwm_state state;
+	u64 val;
+	int ret;
+
+	ret = kstrtou64(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	mutex_lock(&export->lock);
+	pwm_get_state(pwm, &state);
+	state.duty_cycle2 = val;
+	ret = pwm_apply_state(pwm, &state);
+	mutex_unlock(&export->lock);
+
+	return ret ? : size;
+}
+#endif /* CONFIG_ARCH_HI3519DV500_FAMILY */
+#endif /* CONFIG_ARCH_BSP */
 
 static ssize_t enable_show(struct device *child,
 			   struct device_attribute *attr,
@@ -231,6 +311,32 @@ static struct attribute *pwm_attrs[] = {
 };
 ATTRIBUTE_GROUPS(pwm);
 
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_ARCH_HI3519DV500_FAMILY
+#define PWM_BASE_0 0
+#define PWM_BASE_6 6
+
+#define PWM_COMPLEMENTARY_CHN_0 0
+#define PWM_COMPLEMENTARY_CHN_3 3
+#define PWM_COMPLEMENTARY_CHN_4 4
+#define PWM_COMPLEMENTARY_CHN_5 5
+
+static DEVICE_ATTR_RW(duty_cycle1);
+static DEVICE_ATTR_RW(duty_cycle2);
+static struct attribute *pwm_pn_attrs[] = {
+	&dev_attr_period.attr,
+	&dev_attr_duty_cycle.attr,
+	&dev_attr_duty_cycle1.attr,
+	&dev_attr_duty_cycle2.attr,
+	&dev_attr_enable.attr,
+	&dev_attr_polarity.attr,
+	&dev_attr_capture.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(pwm_pn);
+#endif /* CONFIG_ARCH_HI3519DV500_FAMILY */
+#endif /* CONFIG_ARCH_BSP */
+
 static void pwm_export_release(struct device *child)
 {
 	struct pwm_export *export = child_to_pwm_export(child);
@@ -240,6 +346,11 @@ static void pwm_export_release(struct device *child)
 
 static int pwm_export_child(struct device *parent, struct pwm_device *pwm)
 {
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_ARCH_HI3519DV500_FAMILY
+	struct pwm_chip *chip = dev_get_drvdata(parent);
+#endif /* CONFIG_ARCH_HI3519DV500_FAMILY */
+#endif /* CONFIG_ARCH_BSP */
 	struct pwm_export *export;
 	char *pwm_prop[2];
 	int ret;
@@ -260,6 +371,14 @@ static int pwm_export_child(struct device *parent, struct pwm_device *pwm)
 	export->child.parent = parent;
 	export->child.devt = MKDEV(0, 0);
 	export->child.groups = pwm_groups;
+
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_ARCH_HI3519DV500_FAMILY
+	if (chip->base == PWM_BASE_0 && pwm->hwpwm == PWM_COMPLEMENTARY_CHN_3)
+		export->child.groups = pwm_pn_groups;
+#endif /* CONFIG_ARCH_HI3519DV500_FAMILY */
+#endif /* CONFIG_ARCH_BSP */
+
 	dev_set_name(&export->child, "pwm%u", pwm->hwpwm);
 
 	ret = device_register(&export->child);

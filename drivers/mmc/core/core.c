@@ -45,6 +45,9 @@
 #include "mmc_ops.h"
 #include "sd_ops.h"
 #include "sdio_ops.h"
+#ifdef CONFIG_ARCH_BSP
+#include "core_complement.h"
+#endif
 
 /* The max erase timeout, used when host->max_busy_timeout isn't specified */
 #define MMC_ERASE_TIMEOUT_MS	(60 * 1000) /* 60 s */
@@ -2302,9 +2305,15 @@ void mmc_rescan(struct work_struct *work)
 	mmc_bus_put(host);
 
 	mmc_claim_host(host);
+#ifdef CONFIG_ARCH_BSP
+	mmc_set_card_status_uninit(host);
+#endif
 	if (mmc_card_is_removable(host) && host->ops->get_cd &&
 			host->ops->get_cd(host) == 0) {
 		mmc_power_off(host);
+#ifdef CONFIG_ARCH_BSP
+		mmc_card_info_save(host);
+#endif
 		mmc_release_host(host);
 		goto out;
 	}
@@ -2316,8 +2325,19 @@ void mmc_rescan(struct work_struct *work)
 				continue;
 			freq = host->f_max;
 		}
+#ifdef CONFIG_ARCH_BSP
+		if (!mmc_rescan_try_freq(host, max(freq, host->f_min))) {
+			mmc_set_card_status_init(host);
+			mmc_card_info_save(host);
+			break;
+		} else if ((i == (ARRAY_SIZE(freqs) - 1)) ||
+			(freqs[i] <= host->f_min)) {
+			mmc_set_card_status_init_fail(host);
+		}
+#else
 		if (!mmc_rescan_try_freq(host, max(freq, host->f_min)))
 			break;
+#endif
 		if (freqs[i] <= host->f_min)
 			break;
 	}

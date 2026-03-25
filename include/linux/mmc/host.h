@@ -173,6 +173,9 @@ struct mmc_host_ops {
 	 */
 	int	(*multi_io_quirk)(struct mmc_card *card,
 				  unsigned int direction, int blk_size);
+#ifdef CONFIG_ARCH_BSP
+	int	(*card_info_save)(struct mmc_host *host);
+#endif
 };
 
 struct mmc_cqe_ops {
@@ -426,6 +429,16 @@ struct mmc_host {
 
 	struct delayed_work	detect;
 	int			detect_change;	/* card detect flag */
+#ifdef CONFIG_ARCH_BSP
+	u32			card_status;
+#define MMC_CARD_UNINIT         0
+#define MMC_CARD_INIT           1
+#define MMC_CARD_INIT_FAIL      2
+#ifdef CONFIG_MMC_BSP_SD_SPEED_MODE_DOWNSHIFT
+	u32			caps_saved;
+	int			card_attach_err;
+#endif
+#endif
 	struct mmc_slot		slot;
 
 	const struct mmc_bus_ops *bus_ops;	/* current bus driver */

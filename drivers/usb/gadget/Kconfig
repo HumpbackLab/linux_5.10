@@ -457,6 +457,32 @@ config USB_CONFIGFS_F_UVC
 	  device. It provides a userspace API to process UVC control requests
 	  and stream video data to the host.
 
+config UVC_NO_STATUS_INT_EP
+	bool "USB Gadget Webcam without status interrupt endpoint"
+	default n
+	depends on ARCH_BSP
+	depends on USB_CONFIGFS_F_UVC
+	help
+	  Delete status interrupt endpoint for webcam gadget.
+
+config USB_F_UVC_STILL_IMAGE
+	bool "UVC Still Image"
+	depends on USB_CONFIGFS_F_UVC
+	depends on !UVC_NO_STATUS_INT_EP
+	default n
+	help
+	  The still image capture is a common feature of video cameras which
+	  associated with a video stream.
+
+config USB_STILL_MAX_IMAGE_SIZE
+	int "UVC Still Image max image size(for method2)"
+	depends on USB_CONFIGFS_F_UVC
+	depends on USB_F_UVC_STILL_IMAGE
+	range 1 16588800
+	default 4194304
+	help
+	  Max image size for Still Image method 2, useful only when video is transmitted using isoc mode.
+
 config USB_CONFIGFS_F_PRINTER
 	bool "Printer function"
 	select USB_F_PRINTER

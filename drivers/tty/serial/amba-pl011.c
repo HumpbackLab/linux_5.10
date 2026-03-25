@@ -44,6 +44,10 @@
 
 #include "amba-pl011.h"
 
+#ifdef CONFIG_ARCH_BSP
+#include <linux/reset.h>
+#endif
+
 #define UART_NR			14
 
 #define SERIAL_AMBA_MAJOR	204
@@ -2648,6 +2652,19 @@ static int pl011_register_port(struct uart_amba_port *uap)
 	return ret;
 }
 
+#ifdef CONFIG_ARCH_BSP
+static void try_deassert_uart_reset(struct amba_device *adev)
+{
+	struct reset_control *uart_rst = NULL;
+	uart_rst = devm_reset_control_get(&adev->dev, "bsp_uart_rst");
+	if (IS_ERR_OR_NULL(uart_rst))
+		return;
+	/* deassert reset if "resets" property is set */
+	dev_info(&adev->dev, "deassert reset\n");
+	reset_control_deassert(uart_rst);
+}
+#endif
+
 static int pl011_probe(struct amba_device *dev, const struct amba_id *id)
 {
 	struct uart_amba_port *uap;
@@ -2673,6 +2690,10 @@ static int pl011_probe(struct amba_device *dev, const struct amba_id *id)
 	uap->port.iotype = vendor->access_32b ? UPIO_MEM32 : UPIO_MEM;
 	uap->port.irq = dev->irq[0];
 	uap->port.ops = &amba_pl011_pops;
+
+#ifdef CONFIG_ARCH_BSP
+	try_deassert_uart_reset(dev);
+#endif
 
 	snprintf(uap->type, sizeof(uap->type), "PL011 rev%u", amba_rev(dev));
 

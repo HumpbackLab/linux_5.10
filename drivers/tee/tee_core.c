@@ -17,7 +17,11 @@
 #include <crypto/sha.h>
 #include "tee_private.h"
 
-#define TEE_NUM_DEVICES	32
+#ifdef CONFIG_ARCH_BSP
+static phys_addr_t  (*smmz_parameter_conversion_hook)(int, pid_t) = NULL;
+#endif
+
+#define TEE_NUM_DEVICES 32
 
 #define TEE_IOCTL_PARAM_SIZE(x) (sizeof(struct tee_param) * (x))
 
@@ -267,6 +271,25 @@ out_free_name:
 }
 EXPORT_SYMBOL_GPL(tee_session_calc_client_uuid);
 
+#ifdef CONFIG_ARCH_BSP
+static DEFINE_SPINLOCK(conversion_hook_lock);
+void regist_smmz_parameter_conversion_hook(phys_addr_t (*hook)(int, pid_t))
+{
+	spin_lock(&conversion_hook_lock);
+	smmz_parameter_conversion_hook = hook;
+	spin_unlock(&conversion_hook_lock);
+}
+EXPORT_SYMBOL_GPL(regist_smmz_parameter_conversion_hook);
+
+void unregist_smmz_parameter_conversion_hook(void)
+{
+	spin_lock(&conversion_hook_lock);
+	smmz_parameter_conversion_hook = NULL;
+	spin_unlock(&conversion_hook_lock);
+}
+EXPORT_SYMBOL_GPL(unregist_smmz_parameter_conversion_hook);
+#endif
+
 static int tee_ioctl_version(struct tee_context *ctx,
 			     struct tee_ioctl_version_data __user *uvers)
 {
@@ -430,6 +453,21 @@ static int params_from_user(struct tee_context *ctx, struct tee_param *params,
 			params[n].u.memref.size = ip.b;
 			params[n].u.memref.shm = shm;
 			break;
+#ifdef CONFIG_ARCH_BSP
+		case TEE_IOCTL_PARAM_ATTR_TYPE_MMZ_INPUT:
+		case TEE_IOCTL_PARAM_ATTR_TYPE_MMZ_OUTPUT:
+		case TEE_IOCTL_PARAM_ATTR_TYPE_MMZ_INOUT:
+			spin_lock(&conversion_hook_lock);
+			if (smmz_parameter_conversion_hook != NULL) {
+				params[n].u.value.a = smmz_parameter_conversion_hook(ip.a, current->pid);
+				spin_unlock(&conversion_hook_lock);
+				params[n].u.value.b = ip.b;
+				params[n].u.value.c = ip.c;
+				break;
+			}
+			spin_unlock(&conversion_hook_lock);
+			break;
+#endif
 		default:
 			/* Unknown attribute */
 			return -EINVAL;

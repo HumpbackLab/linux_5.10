@@ -1943,6 +1943,25 @@ config DMI
 	  However, even with this option, the resultant kernel should
 	  continue to boot on existing non-UEFI platforms.
 
+if ARCH_BSP
+
+config BUILD_ARM64_APPENDED_DTB_IMAGE
+	bool "Build a concatenated uImage/dtb by default"
+	depends on OF
+	help
+	  Enabling this option will cause a concatenated uImage and list of
+	  DTBs to be built by default (instead of a standalone uImage)
+	  The image will built in arch/arm64/boot/uImage
+
+config BUILD_ARM64_APPENDED_DTB_IMAGE_NAMES
+	string "Default dtb names"
+	depends on BUILD_ARM64_APPENDED_DTB_IMAGE
+	help
+	  Space separated list of names of dtbs to append when
+	  building a concatenated uImage.
+
+endif # ARCH_BSP
+
 endmenu
 
 config SYSVIPC_COMPAT

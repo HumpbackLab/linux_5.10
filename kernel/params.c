@@ -793,6 +793,7 @@ static struct module_kobject * __init locate_module_kobject(const char *name)
 	return mk;
 }
 
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_MINI_OPT)
 static void __init kernel_add_sysfs_param(const char *name,
 					  const struct kernel_param *kparam,
 					  unsigned int name_skip)
@@ -812,10 +813,15 @@ static void __init kernel_add_sysfs_param(const char *name,
 	err = add_sysfs_param(mk, kparam, kparam->name + name_skip);
 	BUG_ON(err);
 	err = sysfs_create_group(&mk->kobj, &mk->mp->grp);
+#ifdef CONFIG_KUEVENT_MINI_OPT
+	mk->kobj.uevent_suppress = 1;
+#endif
 	BUG_ON(err);
 	kobject_uevent(&mk->kobj, KOBJ_ADD);
 	kobject_put(&mk->kobj);
 }
+#endif
+
 
 /*
  * param_sysfs_builtin - add sysfs parameters for built-in modules
@@ -827,6 +833,7 @@ static void __init kernel_add_sysfs_param(const char *name,
  * extract the "module" name for all built-in kernel_param-eters,
  * and for all who have the same, call kernel_add_sysfs_param.
  */
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_MINI_OPT)
 static void __init param_sysfs_builtin(void)
 {
 	const struct kernel_param *kp;
@@ -851,6 +858,9 @@ static void __init param_sysfs_builtin(void)
 		kernel_add_sysfs_param(modname, kp, name_len);
 	}
 }
+#else
+static void __init param_sysfs_builtin(void) {}
+#endif
 
 ssize_t __modver_version_show(struct module_attribute *mattr,
 			      struct module_kobject *mk, char *buf)

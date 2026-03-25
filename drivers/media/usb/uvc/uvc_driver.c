@@ -219,6 +219,20 @@ static struct uvc_format_desc uvc_fmts[] = {
 		.guid		= UVC_GUID_FORMAT_HEVC,
 		.fcc		= V4L2_PIX_FMT_HEVC,
 	},
+#ifdef CONFIG_ARCH_BSP
+	{
+		.name		= "H.265",
+		.guid		= UVC_GUID_FORMAT_H265,
+		.fcc		= V4L2_PIX_FMT_H265,
+	},
+#endif
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+	{
+		.name		= "Cascade YUV",
+		.guid		= UVC_GUID_FORMAT_CASCADE_YUV,
+		.fcc		= V4L2_PIX_FMT_YUYV,
+	},
+#endif
 };
 
 /* ------------------------------------------------------------------------

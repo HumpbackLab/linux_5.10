@@ -11,6 +11,12 @@
 
 #include <linux/usb/composite.h>
 
+#ifdef CONFIG_ARCH_BSP
+#define UAC_PLAYBACK_CAPTURE	0
+#define UAC_PLAYBACK_ONLY		1
+#define UAC_CAPTURE_ONLY		2
+#endif
+
 struct uac_params {
 	/* playback */
 	int p_chmask;	/* channel mask */
@@ -23,6 +29,9 @@ struct uac_params {
 	int c_ssize;	/* sample size */
 
 	int req_number; /* number of preallocated requests */
+#ifdef CONFIG_ARCH_BSP
+	int uac_mode;
+#endif
 };
 
 struct g_audio {

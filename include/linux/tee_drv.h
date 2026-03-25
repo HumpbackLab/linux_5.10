@@ -186,6 +186,22 @@ void tee_device_unregister(struct tee_device *teedev);
 int tee_session_calc_client_uuid(uuid_t *uuid, u32 connection_method,
 				 const u8 connection_data[TEE_IOCTL_UUID_LEN]);
 
+#ifdef CONFIG_ARCH_BSP
+/**
+ * regist_smmz_parameter_conversion_hook()
+ * @hook:		Hook to be registered
+ *
+ * If the hook is registered multiple times, the previous hook will
+ * be overwritten by the later hook.
+ *
+ * If a module has a hook registered, the module cannot be removed.
+ *
+ */
+void regist_smmz_parameter_conversion_hook(phys_addr_t (*hook)(int, pid_t));
+
+void unregist_smmz_parameter_conversion_hook(void);
+#endif
+
 /**
  * struct tee_shm - shared memory object
  * @ctx:	context using the object

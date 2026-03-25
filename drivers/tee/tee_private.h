@@ -12,6 +12,13 @@
 #include <linux/mutex.h>
 #include <linux/types.h>
 
+#ifdef CONFIG_ARCH_BSP
+#define	TEE_TYPE_MMZ_MASK                      (1 << 4)
+#define        TEE_IOCTL_PARAM_ATTR_TYPE_MMZ_INPUT     (TEE_TYPE_MMZ_MASK | TEE_IOCTL_PARAM_ATTR_TYPE_MEMREF_INPUT)
+#define        TEE_IOCTL_PARAM_ATTR_TYPE_MMZ_OUTPUT    (TEE_TYPE_MMZ_MASK | TEE_IOCTL_PARAM_ATTR_TYPE_MEMREF_OUTPUT)
+#define        TEE_IOCTL_PARAM_ATTR_TYPE_MMZ_INOUT     (TEE_TYPE_MMZ_MASK | TEE_IOCTL_PARAM_ATTR_TYPE_MEMREF_INOUT)
+#endif
+
 /**
  * struct tee_shm_pool - shared memory pool
  * @private_mgr:	pool manager for shared memory only between kernel

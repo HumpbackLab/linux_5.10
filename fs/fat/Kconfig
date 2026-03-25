@@ -115,3 +115,15 @@ config FAT_DEFAULT_UTF8
 	  Say Y if you use UTF-8 encoding for file names, N otherwise.
 
 	  See <file:Documentation/filesystems/vfat.rst> for more information.
+
+if ARCH_BSP
+
+config BSP_FAT_OPTIMIZE
+	bool "Enable customized optimization of Fat file system for BSP"
+	depends on VFAT_FS
+	default n
+	help
+		After enabling the optimization option for the FAT file system,
+		the backup function for the FAT table will be skipped in a customized
+		manner, and the update frequency of the FAT table will be reduced.
+endif # ARCH_BSP

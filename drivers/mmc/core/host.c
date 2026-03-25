@@ -55,9 +55,13 @@ static int mmc_host_class_prepare(struct device *dev)
 
 static void mmc_host_class_complete(struct device *dev)
 {
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_PM_SLEEP) && defined(CONFIG_HI35XXVXX_KOL)
+	return;
+#else
 	struct mmc_host *host = cls_dev_to_mmc_host(dev);
 
 	_mmc_detect_change(host, 0, false);
+#endif
 }
 
 static const struct dev_pm_ops mmc_host_class_dev_pm_ops = {

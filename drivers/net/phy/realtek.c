@@ -99,6 +99,20 @@ static int rtl8211f_ack_interrupt(struct phy_device *phydev)
 	return (err < 0) ? err : 0;
 }
 
+#ifdef CONFIG_ARCH_BSP
+static int rtl8201_config_intr(struct phy_device *phydev)
+{
+	u16 val;
+
+	val = phy_read_paged(phydev, 0x7, RTL8201F_IER);
+	if (phydev->interrupts == PHY_INTERRUPT_ENABLED)
+		val |= (BIT(13) | BIT(12) | BIT(11));
+	else
+		val &= ~(BIT(13) | BIT(12) | BIT(11)); /* bit11/12/13:all interrupt mask */
+
+	return phy_write_paged(phydev, 0x7, RTL8201F_IER, val);
+}
+#else
 static int rtl8201_config_intr(struct phy_device *phydev)
 {
 	u16 val;
@@ -110,6 +124,7 @@ static int rtl8201_config_intr(struct phy_device *phydev)
 
 	return phy_write_paged(phydev, 0x7, RTL8201F_IER, val);
 }
+#endif
 
 static int rtl8211b_config_intr(struct phy_device *phydev)
 {
@@ -634,6 +649,9 @@ static struct phy_driver realtek_drvs[] = {
 		PHY_ID_MATCH_EXACT(0x001cc916),
 		.name		= "RTL8211F Gigabit Ethernet",
 		.config_init	= &rtl8211f_config_init,
+#ifdef CONFIG_ARCH_BSP
+		.read_status	= rtlgen_read_status,
+#endif
 		.ack_interrupt	= &rtl8211f_ack_interrupt,
 		.config_intr	= &rtl8211f_config_intr,
 		.suspend	= genphy_suspend,

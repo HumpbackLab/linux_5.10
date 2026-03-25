@@ -81,3 +81,11 @@ config MMC_TEST
 	  This driver is only of interest to those developing or
 	  testing a host driver. Most people should say N here.
 
+
+config MMC_BSP_SD_SPEED_MODE_DOWNSHIFT
+	bool "SD card speed mode downshift"
+	default n
+	depends on ARCH_BSP
+	help
+	  If SD card initialization failed, and the host controller
+	  supports a lower speed mode or bus width, try it.

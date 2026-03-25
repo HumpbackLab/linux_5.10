@@ -34,6 +34,12 @@
 #define OPTEE_MSG_ATTR_TYPE_TMEM_OUTPUT		0xa
 #define OPTEE_MSG_ATTR_TYPE_TMEM_INOUT		0xb
 
+#ifdef CONFIG_ARCH_BSP
+#define OPTEE_MSG_ATTR_TYPE_RMEM_MMZ_MASK      (1 << 4)
+#define OPTEE_MSG_ATTR_TYPE_RMEM_MMZ_INPUT     (OPTEE_MSG_ATTR_TYPE_RMEM_MMZ_MASK | OPTEE_MSG_ATTR_TYPE_RMEM_INPUT)
+#define OPTEE_MSG_ATTR_TYPE_RMEM_MMZ_OUTPUT    (OPTEE_MSG_ATTR_TYPE_RMEM_MMZ_MASK | OPTEE_MSG_ATTR_TYPE_RMEM_OUTPUT)
+#define OPTEE_MSG_ATTR_TYPE_RMEM_MMZ_INOUT     (OPTEE_MSG_ATTR_TYPE_RMEM_MMZ_MASK | OPTEE_MSG_ATTR_TYPE_RMEM_INOUT)
+#endif
 #define OPTEE_MSG_ATTR_TYPE_MASK		GENMASK(7, 0)
 
 /*
@@ -373,6 +379,16 @@ struct optee_msg_arg {
 #define OPTEE_MSG_RPC_CMD_WAIT_QUEUE	4
 #define OPTEE_MSG_RPC_WAIT_QUEUE_SLEEP	0
 #define OPTEE_MSG_RPC_WAIT_QUEUE_WAKEUP	1
+#ifdef CONFIG_ARCH_BSP
+/*
+ * Waiting on a key
+ * [in]    value[0].a      OPTEE_MSG_RPC_WAIT_QUEUE_SLEEP_TIMEOUT
+ * [in]    value[0].b      wait key
+ * [in]    value[0].c      timeout time in ms
+ * [out]   value[1].a      time left before timeout
+ */
+#define OPTEE_MSG_RPC_WAIT_QUEUE_SLEEP_TIMEOUT	2
+#endif
 
 /*
  * Suspend execution

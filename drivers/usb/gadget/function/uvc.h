@@ -20,6 +20,9 @@
 #include <media/v4l2-dev.h>
 #include <media/v4l2-fh.h>
 
+#if defined(CONFIG_ARCH_BSP)
+#include "u_uvc.h"
+#endif
 #include "uvc_queue.h"
 
 struct usb_ep;
@@ -45,6 +48,14 @@ struct uvc_device;
 #define UVC_WARN_MINMAX				0
 #define UVC_WARN_PROBE_DEF			1
 
+#ifdef CONFIG_ARCH_BSP
+#define ALT_SETTING_0    0
+#define ALT_SETTING_1    1
+#define ALT_SETTING_2    2
+#define ALT_SETTING_3    3
+#define ALT_SETTING_4    4
+#endif
+
 extern unsigned int uvc_gadget_trace_param;
 
 #define uvc_trace(flag, msg...) \
@@ -65,10 +76,41 @@ extern unsigned int uvc_gadget_trace_param;
 /* ------------------------------------------------------------------------
  * Driver specific constants
  */
+#ifdef CONFIG_ARCH_BSP
+#define UVC_HEADER_SIZE       12
+#define UVC_DATA_STRUCT_LENGTH  12
+#define UVC_SG_REQ
+#endif
 
-#define UVC_NUM_REQUESTS			4
+#if defined(CONFIG_ARCH_BSP)
+#define UVC_NUM_REQUESTS_SG	1
+#define UVC_NUM_REQUESTS			32
+#endif
 #define UVC_MAX_REQUEST_SIZE			64
 #define UVC_MAX_EVENTS				4
+
+#if defined(CONFIG_ARCH_BSP)
+/* ------------------------------------------------------------------------
+ * UVC packet operation
+ */
+struct uvc_video;
+struct uvc_pack_trans {
+	struct list_head list;
+
+	struct uvc_pack *pack;
+	uint64_t     addr;
+	unsigned int len;
+	unsigned int buf_used;
+
+	bool is_frame_end;
+	bool need_free;
+	bool is_transferring;
+
+	int frame_cnts;
+	struct uvc_video *video;
+	spinlock_t lock;
+};
+#endif
 
 /* ------------------------------------------------------------------------
  * Structures
@@ -88,6 +130,10 @@ struct uvc_video {
 	unsigned int imagesize;
 	struct mutex mutex;	/* protects frame parameters */
 
+#if defined(CONFIG_ARCH_BSP)
+	unsigned int num_sgs; /* record base */
+	__u8 *sg_buf;
+#endif
 	/* Requests */
 	unsigned int req_size;
 	struct usb_request *req[UVC_NUM_REQUESTS];
@@ -95,8 +141,13 @@ struct uvc_video {
 	struct list_head req_free;
 	spinlock_t req_lock;
 
+#if defined(CONFIG_ARCH_BSP)
+	void (*encode) (struct usb_request *req, struct uvc_video *video,
+			struct uvc_pack_trans *pack, struct uvc_buffer *buf);
+#else
 	void (*encode) (struct usb_request *req, struct uvc_video *video,
 			struct uvc_buffer *buf);
+#endif
 
 	/* Context data used by the completion handler */
 	__u32 payload_size;
@@ -104,12 +155,24 @@ struct uvc_video {
 
 	struct uvc_video_queue queue;
 	unsigned int fid;
+#if defined(CONFIG_ARCH_BSP)
+	unsigned int dev_id;
+	volatile bool is_streaming;
+	unsigned int performance_mode;
+#if defined(CONFIG_USB_F_UVC_STILL_IMAGE) && !defined(CONFIG_UVC_NO_STATUS_INT_EP)
+	struct still_image *still;
+#endif
+#endif
 };
 
 enum uvc_state {
 	UVC_STATE_DISCONNECTED,
 	UVC_STATE_CONNECTED,
 	UVC_STATE_STREAMING,
+#if defined(CONFIG_ARCH_BSP)
+	UVC_STATE_BULK_WAITING,
+	UVC_STATE_BULK_SETTING,
+#endif
 };
 
 struct uvc_device {
@@ -131,11 +194,16 @@ struct uvc_device {
 	} desc;
 
 	unsigned int control_intf;
+#if defined(CONFIG_ARCH_BSP) && !IS_ENABLED(CONFIG_UVC_NO_STATUS_INT_EP)
 	struct usb_ep *control_ep;
+#endif
 	struct usb_request *control_req;
 	void *control_buf;
 
 	unsigned int streaming_intf;
+#ifdef CONFIG_ARCH_BSP
+	unsigned int alt;
+#endif
 
 	/* Events */
 	unsigned int event_length;

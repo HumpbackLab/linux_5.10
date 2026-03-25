@@ -227,6 +227,14 @@ static void kobject_init_internal(struct kobject *kobj)
 	kobj->state_add_uevent_sent = 0;
 	kobj->state_remove_uevent_sent = 0;
 	kobj->state_initialized = 1;
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_KUEVENT_MINI_OPT
+	kobj->uevent_suppress = 1;
+#endif
+#ifdef CONFIG_SYSFS_MINI_OPT
+	kobj->sysfs_file_suppress = 0;
+#endif
+#endif
 }
 
 

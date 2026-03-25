@@ -15,3 +15,16 @@ config OPTEE_SHM_NUM_PRIV_PAGES
 	help
 	  This sets the number of private shared memory pages to be
 	  used by OP-TEE TEE driver.
+
+if ARCH_BSP
+config SYNC_OPTEE_MEMORY_LAYOUT
+	bool "Synchronizing OP-TEE memory layout"
+	depends on OPTEE
+	help
+	  This synchronize OP-TEE memory layout at compile time.
+
+config OPTEE_DIR
+	string "OP-TEE directory"
+	default ""
+	depends on SYNC_OPTEE_MEMORY_LAYOUT
+endif

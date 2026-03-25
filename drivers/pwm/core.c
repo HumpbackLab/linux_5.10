@@ -581,11 +581,16 @@ int pwm_apply_state(struct pwm_device *pwm, const struct pwm_state *state)
 
 	chip = pwm->chip;
 
+#ifdef CONFIG_ARCH_BSP
+	if (!memcmp(state, &pwm->state, sizeof(struct pwm_state)))
+		return 0;
+#else
 	if (state->period == pwm->state.period &&
 	    state->duty_cycle == pwm->state.duty_cycle &&
 	    state->polarity == pwm->state.polarity &&
 	    state->enabled == pwm->state.enabled)
 		return 0;
+#endif /* CONFIG_ARCH_BSP */
 
 	if (chip->ops->apply) {
 		err = chip->ops->apply(chip, pwm, state);

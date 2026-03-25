@@ -163,6 +163,7 @@ void __of_phandle_cache_inv_entry(phandle handle)
 		phandle_cache[handle_hash] = NULL;
 }
 
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_MINI_OPT)
 void __init of_core_init(void)
 {
 	struct device_node *np;
@@ -187,6 +188,7 @@ void __init of_core_init(void)
 	if (of_root)
 		proc_symlink("device-tree", NULL, "/sys/firmware/devicetree/base");
 }
+#endif
 
 static struct property *__of_find_property(const struct device_node *np,
 					   const char *name, int *lenp)

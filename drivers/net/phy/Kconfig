@@ -302,6 +302,21 @@ config DP83869_PHY
 	  Currently supports the DP83869 PHY.  This PHY supports copper and
 	  fiber connections.
 
+if ARCH_BSP
+config MDIO_VENDOR_FEMAC
+	tristate "Vendor FEMAC MDIO bus controller"
+	depends on HAS_IOMEM && OF_MDIO
+	help
+	  This module provides a driver for the MDIO busses found in the
+	  Vendor SoC that have an Fast Ethernet MAC.
+config MDIO_VENDOR_GEMAC
+	tristate "Vendor GEMAC MDIO bus controller"
+	depends on HAS_IOMEM && OF_MDIO
+	help
+	  This module provides a driver for the MDIO busses found in the
+	  Vendor SoC that have an Gigabit Ethernet MAC.
+endif # ARCH_BSP
+
 config VITESSE_PHY
 	tristate "Vitesse PHYs"
 	help

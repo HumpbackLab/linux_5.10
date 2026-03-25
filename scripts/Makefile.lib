@@ -211,6 +211,11 @@ cpp_flags      = -Wp,-MMD,$(depfile) $(NOSTDINC_FLAGS) $(LINUXINCLUDE)     \
 ld_flags       = $(KBUILD_LDFLAGS) $(ldflags-y) $(LDFLAGS_$(@F))
 
 DTC_INCLUDE    := $(srctree)/scripts/dtc/include-prefixes
+#ifdef CONFIG_ARCH_BSP
+ifneq ($(CONFIG_SYNC_OPTEE_MEMORY_LAYOUT),)
+	DTC_INCLUDE += $(CONFIG_OPTEE_DIR)/core/arch/arm/dts/
+endif
+#endif
 
 dtc_cpp_flags  = -Wp,-MMD,$(depfile).pre.tmp -nostdinc                    \
 		 $(addprefix -I,$(DTC_INCLUDE))                          \

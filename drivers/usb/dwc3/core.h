@@ -30,7 +30,9 @@
 #include <linux/ulpi/interface.h>
 
 #include <linux/phy/phy.h>
-
+#ifdef CONFIG_ARCH_BSP
+#define STATUS_PHASE_APPEND_SETUP
+#endif
 #define DWC3_MSG_MAX	500
 
 /* Global constants */
@@ -474,7 +476,9 @@
 #define DWC3_DSTS_USBLNKST(n)		(((n) & DWC3_DSTS_USBLNKST_MASK) >> 18)
 
 #define DWC3_DSTS_RXFIFOEMPTY		BIT(17)
-
+#ifdef CONFIG_ARCH_BSP
+#define DWC3_EVENT_PRAM_MAX_SOFFN	0x3fff
+#endif
 #define DWC3_DSTS_SOFFN_MASK		(0x3fff << 3)
 #define DWC3_DSTS_SOFFN(n)		(((n) & DWC3_DSTS_SOFFN_MASK) >> 3)
 
@@ -654,8 +658,11 @@ struct dwc3_event_buffer {
 
 #define DWC3_EP_DIRECTION_TX	true
 #define DWC3_EP_DIRECTION_RX	false
-
+#ifdef CONFIG_ARCH_BSP
+#define DWC3_TRB_NUM		8192
+#else
 #define DWC3_TRB_NUM		256
+#endif
 
 /**
  * struct dwc3_ep - device side endpoint representation
@@ -713,7 +720,19 @@ struct dwc3_ep {
 
 	/* This last one is specific to EP0 */
 #define DWC3_EP0_DIR_IN		BIT(31)
-
+#ifdef CONFIG_ARCH_BSP
+	/*
+	 * IMPORTANT: we *know* we have 4096 TRBs in our @trb_pool, so we will
+	 * use a u16 type here. If anybody decides to increase number of TRBs to
+	 * anything larger than 4096 - I can't see why people would want to do
+	 * this though - then this type needs to be changed.
+	 *
+	 * By using u16 types we ensure that our % operator when incrementing
+	 * enqueue and dequeue get optimized away by the compiler.
+	 */
+	u16			trb_enqueue;
+	u16			trb_dequeue;
+#else
 	/*
 	 * IMPORTANT: we *know* we have 256 TRBs in our @trb_pool, so we will
 	 * use a u8 type here. If anybody decides to increase number of TRBs to
@@ -725,7 +744,7 @@ struct dwc3_ep {
 	 */
 	u8			trb_enqueue;
 	u8			trb_dequeue;
-
+#endif // CONFIG_ARCH_BSP
 	u8			number;
 	u8			type;
 	u8			resource_index;
@@ -1259,6 +1278,11 @@ struct dwc3 {
 	unsigned		dis_metastability_quirk:1;
 
 	unsigned		dis_split_quirk:1;
+#ifdef CONFIG_ARCH_BSP
+#ifdef STATUS_PHASE_APPEND_SETUP
+	unsigned		is_status_append_setup:1;
+#endif
+#endif // CONFIG_ARCH_BSP
 
 	u16			imod_interval;
 };

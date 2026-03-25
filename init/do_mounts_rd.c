@@ -198,7 +198,9 @@ int __init rd_load_image(char *from)
 	out_file = filp_open("/dev/ram", O_RDWR, 0);
 	if (IS_ERR(out_file))
 		goto out;
-
+#if ((defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_RAMDISK_ZERO_COPY))
+	goto successful_load;
+#endif
 	in_file = filp_open(from, O_RDONLY, 0);
 	if (IS_ERR(in_file))
 		goto noclose_input;
@@ -267,11 +269,15 @@ int __init rd_load_image(char *from)
 successful_load:
 	res = 1;
 done:
+#if !((defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_RAMDISK_ZERO_COPY))
 	fput(in_file);
+#endif
 noclose_input:
 	fput(out_file);
 out:
+#if !((defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_RAMDISK_ZERO_COPY))
 	kfree(buf);
+#endif
 	init_unlink("/dev/ram");
 	return res;
 }

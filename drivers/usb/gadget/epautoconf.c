@@ -67,18 +67,37 @@ struct usb_ep *usb_ep_autoconfig_ss(
 )
 {
 	struct usb_ep	*ep;
-
+#ifdef CONFIG_ARCH_BSP
+	u8		type;
+#endif
 	if (gadget->ops->match_ep) {
 		ep = gadget->ops->match_ep(gadget, desc, ep_comp);
 		if (ep)
 			goto found_ep;
 	}
 
+#ifdef CONFIG_ARCH_BSP
+	type = desc->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK;
+	/* Second, look at endpoints until an unclaimed one looks usable */
+	/* Match all the endpoints of the project that do not match the driver  */
+	if (type == USB_ENDPOINT_XFER_INT) {
+		list_for_each_entry_reverse(ep, &gadget->ep_list, ep_list) {
+			if (usb_gadget_ep_match_desc(gadget, ep, desc, ep_comp))
+				goto found_ep;
+		}
+	} else {
+		list_for_each_entry(ep, &gadget->ep_list, ep_list) {
+			if (usb_gadget_ep_match_desc(gadget, ep, desc, ep_comp))
+				goto found_ep;
+		}
+	}
+#else
 	/* Second, look at endpoints until an unclaimed one looks usable */
 	list_for_each_entry (ep, &gadget->ep_list, ep_list) {
 		if (usb_gadget_ep_match_desc(gadget, ep, desc, ep_comp))
 			goto found_ep;
 	}
+#endif // CONFIG_ARCH_BSP
 
 	/* Fail */
 	return NULL;

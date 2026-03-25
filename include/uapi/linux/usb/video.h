@@ -21,6 +21,13 @@
  * UVC constants
  */
 
+#ifdef CONFIG_ARCH_BSP
+/* UVC Protocol Version */
+#define UVC_VERSION_1_0					0x0100
+#define UVC_VERSION_1_1					0x0110
+#define UVC_VERSION_1_5					0x0150
+#define UVC_VERSION_DEFAULT				UVC_VERSION_1_1
+#endif
 /* A.2. Video Interface Subclass Codes */
 #define UVC_SC_UNDEFINED				0x00
 #define UVC_SC_VIDEOCONTROL				0x01
@@ -39,7 +46,9 @@
 #define UVC_VC_SELECTOR_UNIT				0x04
 #define UVC_VC_PROCESSING_UNIT				0x05
 #define UVC_VC_EXTENSION_UNIT				0x06
-
+#ifdef CONFIG_ARCH_BSP
+#define UVC_VC_ENCODING_UNIT				0x07
+#endif
 /* A.6. Video Class-Specific VS Interface Descriptor Subtypes */
 #define UVC_VS_UNDEFINED				0x00
 #define UVC_VS_INPUT_HEADER				0x01
@@ -55,6 +64,10 @@
 #define UVC_VS_FORMAT_FRAME_BASED			0x10
 #define UVC_VS_FRAME_FRAME_BASED			0x11
 #define UVC_VS_FORMAT_STREAM_BASED			0x12
+#ifdef CONFIG_ARCH_BSP
+#define UVC_VS_FORMAT_H264			0x13
+#define UVC_VS_FRAME_H264			0x14
+#endif
 
 /* A.7. Video Class-Specific Endpoint Descriptor Subtypes */
 #define UVC_EP_UNDEFINED				0x00
@@ -125,6 +138,32 @@
 #define UVC_PU_HUE_AUTO_CONTROL				0x10
 #define UVC_PU_ANALOG_VIDEO_STANDARD_CONTROL		0x11
 #define UVC_PU_ANALOG_LOCK_STATUS_CONTROL		0x12
+#ifdef CONFIG_ARCH_BSP
+#define UVC_PU_CONTRAST_AUTO_CONTROL		0x13
+
+/* A.9.6. Encoding Unit Control Selectors */
+#define EU_CONTROL_UNDEFINED			0x00
+#define EU_SELECT_LAYER_CONTROL			0x01
+#define EU_PROFILE_TOOLSET_CONTROL		0x02
+#define EU_VIDEO_RESOLUTION_CONTROL		0x03
+#define EU_MIN_FRAME_INTERVAL_CONTROL	0x04
+#define EU_SLICE_MODE_CONTROL			0x05
+#define EU_RATE_CONTROL_MODE_CONTROL	0x06
+#define EU_AVERAGE_BITRATE_CONTROL		0x07
+#define EU_CPB_SIZE_CONTROL				0x08
+#define EU_PEAK_BIT_RATE_CONTROL		0x09
+#define EU_QUANTIZATION_PARAMS_CONTROL	0x0A
+#define EU_SYNC_REF_FRAME_CONTROL		0x0B
+#define EU_LTR_BUFFER_ CONTROL			0x0C
+#define EU_LTR_PICTURE_CONTROL			0x0D
+#define EU_LTR_VALIDATION_CONTROL		0x0E
+#define EU_LEVEL_IDC_LIMIT_CONTROL		0x0F
+#define EU_SEI_PAYLOADTYPE_CONTROL		0x10
+#define EU_QP_RANGE_CONTROL				0x11
+#define EU_PRIORITY_CONTROL				0x12
+#define EU_START_OR_STOP_LAYER_CONTROL	0x13
+#define EU_ERROR_RESILIENCY_CONTROL		0x14
+#endif  // CONFIG_ARCH_BSP
 
 /* A.9.7. VideoStreaming Interface Control Selectors */
 #define UVC_VS_CONTROL_UNDEFINED			0x00
@@ -330,14 +369,36 @@ struct uvc_processing_unit_descriptor {
 	__u8   bSourceID;
 	__le16 wMaxMultiplier;
 	__u8   bControlSize;
+#ifdef CONFIG_ARCH_BSP
+	__u8   bmControls[3];
+#else
 	__u8   bmControls[2];
+#endif
 	__u8   iProcessing;
 	__u8   bmVideoStandards;
 } __attribute__((__packed__));
 
-#define UVC_DT_PROCESSING_UNIT_SIZE(n)			(10+(n))
+#ifdef CONFIG_ARCH_BSP
+#define UVC_DT_PROCESSING_UNIT_SIZE(v, n)		((__u8) \
+	(((v) == UVC_VERSION_1_0) ? (9+(n)) : ((10+(n)))))
 
-/* 3.7.2.6. Extension Unit Descriptor */
+/* 3.7.2.6. Encoding Unit Descriptor */
+struct uvc_encoding_unit_descriptor {
+	__u8  bLength;
+	__u8  bDescriptorType;
+	__u8  bDescriptorSubType;
+	__u8  bUnitID;
+	__u8  bSourceID;
+	__u8  iEncoding;
+	__u8  bControlSize;
+	__u8  bmControls[3];
+	__u8  bmControlsRuntime[3];
+} __attribute__((__packed__));
+
+#define UVC_DT_ENCODING_UNIT_SIZE			13
+
+/* 3.7.2.7. Extension Unit Descriptor */
+#endif // CONFIG_ARCH_BSP
 struct uvc_extension_unit_descriptor {
 	__u8  bLength;
 	__u8  bDescriptorType;
@@ -372,6 +433,9 @@ struct UVC_EXTENSION_UNIT_DESCRIPTOR(p, n) {		\
 	__u8  iExtension;				\
 } __attribute__ ((packed))
 
+#ifdef CONFIG_ARCH_BSP
+DECLARE_UVC_EXTENSION_UNIT_DESCRIPTOR(1,2);
+#endif
 /* 3.8.2.2. Video Control Interrupt Endpoint Descriptor */
 struct uvc_control_endpoint_descriptor {
 	__u8   bLength;
@@ -482,8 +546,21 @@ struct uvc_streaming_control {
 	__u8  bPreferedVersion;
 	__u8  bMinVersion;
 	__u8  bMaxVersion;
+#ifdef CONFIG_ARCH_BSP
+	/* UVC 1.5 adds the following members */
+	__u8  bUsage;
+	__u8  bBitDepthLuma;
+	__u8  bmSettings;
+	__u8  bMaxNumberOfRefFramesPlus1;
+	__u16 bmRateControlModes;
+	__u16 bmLayoutPerStream[4];
+#endif
 } __attribute__((__packed__));
 
+#ifdef CONFIG_ARCH_BSP
+#define UVC_STREAMING_CONTROL_SIZE(v)			\
+	(((v) == UVC_VERSION_1_0) ? 26 : (((v) == UVC_VERSION_1_1) ? 34 : 48))
+#endif
 /* Uncompressed Payload - 3.1.1. Uncompressed Video Format Descriptor */
 struct uvc_format_uncompressed {
 	__u8  bLength;
@@ -597,5 +674,160 @@ struct UVC_FRAME_MJPEG(n) {				\
 	__le32 dwFrameInterval[n];			\
 } __attribute__ ((packed))
 
+#ifdef CONFIG_ARCH_BSP
+/* 3.1.1  Frame Based Payload Video Format Descriptor */
+struct uvc_frame_based_format_desc {
+	__u8  bLength;
+	__u8  bDescriptorType;
+	__u8  bDescriptorSubType;
+	__u8  bFormatIndex;
+	__u8  bNumFrameDescriptors;
+	__u8  guidFormat[16];
+	__u8  bBitsPerPixel;
+	__u8  bDefaultFrameIndex;
+	__u8  bAspectRatioX;
+	__u8  bAspectRatioY;
+	__u8  bmInterfaceFlags;
+	__u8  bCopyProtect;
+	__u8  bVariableSize;
+} __attribute__((__packed__));
+
+#define UVC_DT_FRAME_BASED_FORMAT_SIZE		28
+
+/* 3.1.2  Frame Based Payload Frame Descriptor */
+struct uvc_frame_based_frame_desc {
+	__u8  bLength;
+	__u8  bDescriptorType;
+	__u8  bDescriptorSubType;
+	__u8  bFrameIndex;
+	__u8  bmCapabilities;
+	__le16 wWidth;
+	__le16 wHeight;
+	__le32 dwMinBitRate;
+	__le32 dwMaxBitRate;
+	__le32 dwDefaultFrameInterval;
+	__u8  bFrameIntervalType;
+	__le32 dwBytesPerLine;
+	__le32 dwFrameInterval[];
+} __attribute__((__packed__));
+
+#define UVC_DT_FRAME_BASED_FRAME_SIZE(n)			(26+4*(n))
+
+#define UVC_FRAME_BASED(n) \
+	uvc_frame_based_desc##n
+
+#define DECLARE_UVC_FRAME_BASED(n)			\
+struct UVC_FRAME_BASED(n) {				\
+	__u8  bLength;					\
+	__u8  bDescriptorType;				\
+	__u8  bDescriptorSubType;			\
+	__u8  bFrameIndex;				\
+	__u8  bmCapabilities;				\
+	__le16 wWidth;					\
+	__le16 wHeight;					\
+	__le32 dwMinBitRate;				\
+	__le32 dwMaxBitRate;				\
+	__le32 dwDefaultFrameInterval;			\
+	__u8  bFrameIntervalType;			\
+	__le32 dwBytesPerLine;			\
+	__le32 dwFrameInterval[n];			\
+} __attribute__ ((packed))
+
+/*  H264 Payload - 3.1.1.   H264 Video Format Descriptor */
+struct uvc_h264_format_desc {
+	__u8 bLength;
+	__u8 bDescriptorType;
+	__u8 bDescriptorSubType;
+	__u8 bFormatIndex;
+	__u8 bNumFrameDescriptors;
+	__u8 bDefaultFrameIndex;
+	__u8 bMaxCodecConfigDelay;
+	__u8 bmSupportedSliceModes;
+	__u8 bmSupportedSyncFrameTypes;
+	__u8 bResolutionScaling;
+	__u8 Reserved1;
+	__u8 bmSupportedRateControlModes;
+
+	__u16 wMaxMBperSecOneResolutionNoScalability;
+	__u16 wMaxMBperSecTwoResolutionsNoScalability;
+	__u16 wMaxMBperSecThreeResolutionsNoScalability;
+	__u16 wMaxMBperSecFourResolutionsNoScalability;
+
+	__u16 wMaxMBperSecOneResolutionTemporalScalability;
+	__u16 wMaxMBperSecTwoResolutionsTemporalScalability;
+	__u16 wMaxMBperSecThreeResolutionsTemporalScalability;
+	__u16 wMaxMBperSecFourResolutionsTemporalScalability;
+
+	__u16 wMaxMBperSecOneResolutionTemporalQualityScalability;
+	__u16 wMaxMBperSecTwoResolutionsTemporalQualityScalability;
+	__u16 wMaxMBperSecThreeResolutionsTemporalQualityScalability;
+	__u16 wMaxMBperSecFourResolutionsTemporalQualityScalability;
+
+	__u16 wMaxMBperSecOneResolutionTemporalSpatialScalability;
+	__u16 wMaxMBperSecTwoResolutionsTemporalSpatialScalability;
+	__u16 wMaxMBperSecThreeResolutionsTemporalSpatialScalability;
+	__u16 wMaxMBperSecFourResolutionsTemporalSpatialScalability;
+
+	__u16 wMaxMBperSecOneResolutionFullScalability;
+	__u16 wMaxMBperSecTwoResolutionsFullScalability;
+	__u16 wMaxMBperSecThreeResolutionsFullScalability;
+	__u16 wMaxMBperSecFourResolutionsFullScalability;
+} __attribute__((__packed__));
+
+#define UVC_DT_H264_FORMAT_SIZE		52
+
+/* H264 Payload - 3.1.2.  H.264 Payload Frame Descriptor */
+struct uvc_h264_frame_desc {
+	__u8 bLength;
+	__u8 bDescriptorType;
+	__u8 bDescriptorSubtype;
+	__u8 bFrameIndex;
+	__u16 wWidth;
+	__u16 wHeight;
+	__u16 wSARwidth;
+	__u16 wSARheight;
+	__u16 wProfile;
+	__u8 bLevelIDC;
+	__u16 wConstrainedToolset;
+	__u32 bmSupportedUsages;
+	__u16 bmCapabilities;
+	__u32 bmSVCCapabilities;
+	__u32 bmMVCCapabilities;
+	__u32 dwMinBitRate;
+	__u32 dwMaxBitRate;
+	__u32 dwDefaultFrameInterval;
+	__u8 bNumFrameIntervals;
+	__u32 dwFrameInterval[];
+} __attribute__((__packed__));
+
+#define UVC_DT_H264_FRAME_SIZE(n)	(44+4*(n))
+
+#define UVC_H264(n) \
+	uvc_h264_desc##n
+
+#define DECLARE_UVC_H264(n)			\
+struct UVC_H264(n) {				\
+	__u8 bLength;				\
+	__u8 bDescriptorType;			\
+	__u8 bDescriptorSubtype;		\
+	__u8 bFrameIndex;			\
+	__u16 wWidth;				\
+	__u16 wHeight;				\
+	__u16 wSARwidth;			\
+	__u16 wSARheight;			\
+	__u16 wProfile;				\
+	__u8 bLevelIDC;				\
+	__u16 wConstrainedToolset;		\
+	__u32 bmSupportedUsages;		\
+	__u16 bmCapabilities;			\
+	__u32 bmSVCCapabilities;		\
+	__u32 bmMVCCapabilities;		\
+	__u32 dwMinBitRate;			\
+	__u32 dwMaxBitRate;			\
+	__u32 dwDefaultFrameInterval;		\
+	__u8 bNumFrameIntervals;		\
+	__u32 dwFrameInterval[n];		\
+} __attribute__ ((packed))
+#endif // CONFIG_ARCH_BSP
 #endif /* __LINUX_USB_VIDEO_H */
 

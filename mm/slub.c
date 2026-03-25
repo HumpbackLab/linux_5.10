@@ -4864,7 +4864,9 @@ static void __init resiliency_test(void)
 }
 #else
 #ifdef CONFIG_SYSFS
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_SLAB_MINI_OPT)
 static void resiliency_test(void) {};
+#endif
 #endif
 #endif	/* SLUB_RESILIENCY_TEST */
 
@@ -5691,6 +5693,7 @@ static int sysfs_slab_alias(struct kmem_cache *s, const char *name)
 	return 0;
 }
 
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_SLAB_MINI_OPT)
 static int __init slab_sysfs_init(void)
 {
 	struct kmem_cache *s;
@@ -5729,7 +5732,12 @@ static int __init slab_sysfs_init(void)
 	resiliency_test();
 	return 0;
 }
-
+#else
+static int __init slab_sysfs_init(void)
+{
+	return 0;
+}
+#endif
 __initcall(slab_sysfs_init);
 #endif /* CONFIG_SYSFS */
 

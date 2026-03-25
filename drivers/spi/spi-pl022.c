@@ -34,6 +34,7 @@
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
 #include <linux/pinctrl/consumer.h>
+#include "vendor/vendor_spi.h"
 
 /*
  * This macro is used to define some register default values.
@@ -399,6 +400,9 @@ struct pl022 {
 #endif
 	int cur_cs;
 	int *chipselects;
+#ifdef CONFIG_ARCH_BSP
+	struct ssp_vendor_data vendor_data;
+#endif
 };
 
 /**
@@ -455,7 +459,10 @@ static void null_cs_control(u32 command)
 static void internal_cs_control(struct pl022 *pl022, u32 command)
 {
 	u32 tmp;
-
+#ifdef CONFIG_ARCH_BSP
+	vendor_internal_cs_control(&pl022->vendor_data, pl022->cur_cs, command);
+	return;
+#endif
 	tmp = readw(SSP_CSR(pl022->virtbase));
 	if (command == SSP_CHIP_SELECT)
 		tmp &= ~BIT(pl022->cur_cs);
@@ -2038,7 +2045,9 @@ static int pl022_setup(struct spi_device *spi)
 		SSP_WRITE_BITS(chip->cr0, chip_info->iface,
 			       SSP_CR0_MASK_FRF, 4);
 	}
-
+#ifdef CONFIG_ARCH_BSP
+	vendor_ssp_setup(&pl022->vendor_data, &chip_info_dt, spi, &chip->cr1);
+#endif
 	/* Stuff that is common for all versions */
 	if (spi->mode & SPI_CPOL)
 		tmp = SSP_CLK_POL_IDLE_HIGH;
@@ -2228,7 +2237,7 @@ static int pl022_probe(struct amba_device *adev, const struct amba_id *id)
 		status = -ENOMEM;
 		goto err_no_ioremap;
 	}
-	dev_info(&adev->dev, "mapped registers from %pa to %p\n",
+	dev_dbg(&adev->dev, "mapped registers from %pa to %p\n",
 		&adev->res.start, pl022->virtbase);
 
 	pl022->clk = devm_clk_get(&adev->dev, NULL);
@@ -2247,7 +2256,12 @@ static int pl022_probe(struct amba_device *adev, const struct amba_id *id)
 	/* Initialize transfer pump */
 	tasklet_init(&pl022->pump_transfers, pump_transfers,
 		     (unsigned long)pl022);
-
+#ifdef CONFIG_ARCH_BSP
+	status = vendor_ssp_init(&pl022->vendor_data, pl022->virtbase, master, adev,
+			pl022->vendor->internal_cs_ctrl);
+	if (status)
+		goto err_no_irq;
+#endif
 	/* Disable SSP */
 	writew((readw(SSP_CR1(pl022->virtbase)) & (~SSP_CR1_MASK_SSE)),
 	       SSP_CR1(pl022->virtbase));
@@ -2445,6 +2459,17 @@ static struct vendor_data vendor_lsi = {
 	.internal_cs_ctrl = true,
 };
 
+#ifdef CONFIG_ARCH_BSP
+static struct vendor_data vendor_bsp = {
+	.fifodepth = 256,
+	.max_bpw = 16,
+	.unidir = false,
+	.extended_cr = false,
+	.pl023 = false,
+	.loopback = true,
+	.internal_cs_ctrl = true,
+};
+#endif
 static const struct amba_id pl022_ids[] = {
 	{
 		/*
@@ -2485,6 +2510,17 @@ static const struct amba_id pl022_ids[] = {
 		.mask	= 0x000fffff,
 		.data	= &vendor_lsi,
 	},
+#ifdef CONFIG_ARCH_BSP
+	{
+		/*
+		 * Vendor derivative, this has a 16bit wide
+		 * and 256 locations deep TX/RX FIFO
+		 */
+		.id	= 0x00800022,
+		.mask	= 0xffffffff,
+		.data	= &vendor_bsp,
+	},
+#endif
 	{ 0, 0 },
 };
 

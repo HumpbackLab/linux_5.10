@@ -22,6 +22,10 @@
 #include <linux/usb/gadget.h>
 #include <linux/usb/composite.h>
 
+#ifdef CONFIG_ARCH_BSP
+#include <linux/iprec.h>
+#endif
+
 #include "core.h"
 #include "debug.h"
 #include "gadget.h"
@@ -56,7 +60,21 @@ static void dwc3_ep0_prepare_one_trb(struct dwc3_ep *dep,
 	else
 		trb->ctrl |= (DWC3_TRB_CTRL_IOC
 				| DWC3_TRB_CTRL_LST);
-
+#ifdef CONFIG_ARCH_BSP
+	iprec("EP0 Prepare TRB:%d raw[%x %x %x %x] BUFSIZE:%d %s%s%s%s | %s%s%s%s%s  CTL:0x%x",
+			dep->trb_enqueue, trb->bpl, trb->bph, trb->size, trb->ctrl,
+			trb->size & DWC3_TRB_SIZE_MASK,
+			(type == DWC3_TRBCTL_CONTROL_SETUP)?" setup" : "",
+			(type == DWC3_TRBCTL_CONTROL_STATUS3)?" status3" : "",
+			(type == DWC3_TRBCTL_CONTROL_STATUS2)?" status2" : "",
+			(type == DWC3_TRBCTL_CONTROL_DATA)?" data" : "",
+			(trb->ctrl & DWC3_TRB_CTRL_IOC) ? "IOC " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CSP) ? "CSP " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CHN) ? "CHN " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_LST) ? "LST " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_HWO) ? "HWO " : "",
+			((trb->ctrl >> 4) & 0x3f));
+#endif
 	trace_dwc3_prepare_trb(dep, trb);
 }
 
@@ -83,6 +101,167 @@ static int dwc3_ep0_start_trans(struct dwc3_ep *dep)
 
 	return 0;
 }
+#ifdef CONFIG_ARCH_BSP
+#ifdef STATUS_PHASE_APPEND_SETUP
+static int dwc3_ep0_std_request(struct dwc3 *dwc, struct usb_ctrlrequest *ctrl);
+static int dwc3_ep0_delegate_req(struct dwc3 *dwc, struct usb_ctrlrequest *ctrl);
+static void dwc3_ep0_stall_and_restart(struct dwc3 *dwc);
+
+static void dwc3_ep0_prepare_setup_trb(struct dwc3_ep *dep)
+{
+	struct dwc3_trb *trb;
+	struct dwc3		*dwc;
+
+	dwc = dep->dwc;
+	trb = &dwc->ep0_trb[1];
+
+	trb->bpl = lower_32_bits(dwc->ep0_trb_addr + sizeof(*dwc->ep0_trb));
+	trb->bph = upper_32_bits(dwc->ep0_trb_addr + sizeof(*dwc->ep0_trb));
+	trb->size = 8; /* SETUP PACKET is 8 byte length  */
+	trb->ctrl = DWC3_TRBCTL_CONTROL_SETUP;
+
+	trb->ctrl |= (DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_ISP_IMI |
+				  DWC3_TRB_CTRL_IOC | DWC3_TRB_CTRL_LST);
+
+	iprec("EP0[%s] Prepare Setup TRB(%#x) raw[%x %x %x %x] BUFSIZE:%d | %s%s%s%s%s%s  CTL:0x%x",
+			dep->name, trb, trb->bpl, trb->bph, trb->size, trb->ctrl,
+			trb->size & DWC3_TRB_SIZE_MASK,
+			(trb->ctrl & DWC3_TRB_CTRL_ISP_IMI) ? "ISP " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_IOC) ? "IOC " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CSP) ? "CSP " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CHN) ? "CHN " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_LST) ? "LST " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_HWO) ? "HWO " : "",
+			((trb->ctrl >> 4) & 0x3f)); /* bit[9:4] means TRBCTL */
+}
+
+static int dwc3_ep0_start_trans_append_setup(struct dwc3_ep *dep)
+{
+	struct dwc3_gadget_ep_cmd_params params;
+	struct dwc3 *dwc;
+	int ret;
+
+	dwc = dep->dwc;
+
+	memset(&params, 0, sizeof(params));
+	params.param0 = upper_32_bits(dwc->ep0_trb_addr + sizeof(*dwc->ep0_trb));
+	params.param1 = lower_32_bits(dwc->ep0_trb_addr + sizeof(*dwc->ep0_trb));
+
+	ret = dwc3_send_gadget_ep_cmd(dep, DWC3_DEPCMD_STARTTRANSFER, &params);
+	if (ret < 0)
+		return ret;
+
+	dwc->ep0_next_event = DWC3_EP0_COMPLETE;
+
+	return 0;
+}
+
+#define TIMEOUT_FST_LOOP 5000
+#define TIMEOUT_SEC_LOOP 50000
+#define UDELAY_SCALE 100
+static int dwc3_ep0_check_status_complete(struct dwc3_ep *dep)
+{
+	struct dwc3	*dwc = dep->dwc;
+	int timeout = TIMEOUT_FST_LOOP;
+	struct dwc3_trb	*trb;
+
+	if (dwc->ep0state != EP0_STATUS_PHASE)
+		return 0;
+
+	trb = dwc->ep0_trb;
+	while (timeout > 0) {
+		if ((trb->ctrl & DWC3_TRB_CTRL_HWO) != DWC3_TRB_CTRL_HWO)
+			return 0;
+		udelay(1);
+		timeout--;
+	}
+	dev_warn(dwc->dev, "try wait more ep0 HWO\n");
+	iprec("  Check Status TRB HWO == 0 failed (5ms)");
+
+	timeout = TIMEOUT_SEC_LOOP;
+	/* 100us scale: HWO has not returned to 0 within 5ms,
+		so usb device need to increase the detection time to 5s and detect once every 100 us */
+	while (timeout > 0) {
+		if ((trb->ctrl & DWC3_TRB_CTRL_HWO) != DWC3_TRB_CTRL_HWO)
+			return 0;
+		udelay(UDELAY_SCALE);
+		timeout--;
+	}
+	dev_err(dwc->dev, "ep0 HWO timeout\n");
+	iprec("  Check Status TRB HWO == 0 failed (5s)");
+
+	return -1;
+}
+
+static int dwc3_ep0_start_control_status_append_next_setup(struct dwc3_ep *dep)
+{
+	int ret;
+	struct dwc3	*dwc = dep->dwc;
+	unsigned int direction = !dwc->ep0_expect_in;
+	struct dwc3_ep *dep_out = dwc->eps[0];
+	u32			type;
+
+	type = dwc->three_stage_setup ? DWC3_TRBCTL_CONTROL_STATUS3
+		: DWC3_TRBCTL_CONTROL_STATUS2;
+
+	iprec("");
+	iprec(" Status-%s + Setup TRBs ", direction ? "In" : "Out");
+
+	dwc3_ep0_prepare_one_trb(dep, dwc->ep0_trb_addr, 0, type, false);
+	ret = dwc3_ep0_start_trans(dep);
+	if (ret < 0)
+		return ret;
+
+	if (!direction)
+		dwc3_ep0_check_status_complete(dep);
+
+	dwc3_ep0_prepare_setup_trb(dep_out);
+	ret = dwc3_ep0_start_trans_append_setup(dep_out);
+	dwc->is_status_append_setup = 1;
+	return ret;
+}
+
+static void dwc3_ep0_append_inspect_setup(struct dwc3 *dwc,
+		const struct dwc3_event_depevt *event)
+{
+	struct usb_ctrlrequest *ctrl = (void *) &dwc->ep0_trb[1];
+	int ret = -EINVAL;
+	u32 len;
+
+	if (!dwc->gadget_driver)
+		goto out;
+
+	trace_dwc3_ctrl_req(ctrl);
+
+	iprec("EP0 Inspect setup: request_type:0x%02x request:0x%02x val:0x%04x idx:0x%04x len:0x%04x",
+		ctrl->bRequestType, ctrl->bRequest, le16_to_cpu(ctrl->wValue),
+		le16_to_cpu(ctrl->wIndex), le16_to_cpu(ctrl->wLength));
+
+	len = le16_to_cpu(ctrl->wLength);
+	if (!len) {
+		dwc->three_stage_setup = false;
+		dwc->ep0_expect_in = false;
+		dwc->ep0_next_event = DWC3_EP0_NRDY_STATUS;
+	} else {
+		dwc->three_stage_setup = true;
+		dwc->ep0_expect_in = !!(ctrl->bRequestType & USB_DIR_IN);
+		dwc->ep0_next_event = DWC3_EP0_NRDY_DATA;
+	}
+
+	if ((ctrl->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD)
+		ret = dwc3_ep0_std_request(dwc, ctrl);
+	else
+		ret = dwc3_ep0_delegate_req(dwc, ctrl);
+
+	if (ret == USB_GADGET_DELAYED_STATUS)
+		dwc->delayed_status = true;
+
+out:
+	if (ret < 0)
+		dwc3_ep0_stall_and_restart(dwc);
+}
+#endif
+#endif // CONFIG_ARCH_BSP
 
 static int __dwc3_gadget_ep0_queue(struct dwc3_ep *dep,
 		struct dwc3_request *req)
@@ -243,7 +422,20 @@ static void dwc3_ep0_stall_and_restart(struct dwc3 *dwc)
 	}
 
 	dwc->ep0state = EP0_SETUP_PHASE;
+#ifdef CONFIG_ARCH_BSP
+#ifdef STATUS_PHASE_APPEND_SETUP
+	if (dwc->is_status_append_setup) {
+		dwc3_ep0_prepare_setup_trb(dep);
+		dwc3_ep0_start_trans_append_setup(dep);
+	} else {
+		dwc3_ep0_out_start(dwc);
+	}
+#else
 	dwc3_ep0_out_start(dwc);
+#endif
+#else // CONFIG_ARCH_BSP
+	dwc3_ep0_out_start(dwc);
+#endif // CONFIG_ARCH_BSP
 }
 
 int __dwc3_gadget_ep0_set_halt(struct usb_ep *ep, int value)
@@ -509,6 +701,9 @@ static int dwc3_ep0_handle_intf(struct dwc3 *dwc,
 	return ret;
 }
 
+#ifdef CONFIG_ARCH_BSP
+static int dwc3_ep0_delegate_req(struct dwc3 *dwc, struct usb_ctrlrequest *ctrl);
+#endif
 static int dwc3_ep0_handle_endpoint(struct dwc3 *dwc,
 		struct usb_ctrlrequest *ctrl, int set)
 {
@@ -530,6 +725,12 @@ static int dwc3_ep0_handle_endpoint(struct dwc3 *dwc,
 		ret = __dwc3_gadget_ep_set_halt(dep, set, true);
 		if (ret)
 			return -EINVAL;
+#ifdef CONFIG_ARCH_BSP
+		/* Notify to function via composite.
+		 * In bulk mode uvc, clear endpoint halt means STREAMOFF */
+		if (dwc->gadget->notify_standard_req_to_function == 1)
+			dwc3_ep0_delegate_req(dwc, ctrl);
+#endif
 
 		/* ClearFeature(Halt) may need delayed status */
 		if (!set && (dep->flags & DWC3_EP_END_TRANSFER_PENDING))
@@ -802,7 +1003,11 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 		goto out;
 
 	trace_dwc3_ctrl_req(ctrl);
-
+#ifdef CONFIG_ARCH_BSP
+	iprec("EP0 Inspect setup: request_type:0x%02x request:0x%02x val:0x%04x idx:0x%04x len:0x%04x",
+		ctrl->bRequestType, ctrl->bRequest, le16_to_cpu(ctrl->wValue),
+		le16_to_cpu(ctrl->wIndex), le16_to_cpu(ctrl->wLength));
+#endif
 	len = le16_to_cpu(ctrl->wLength);
 	if (!len) {
 		dwc->three_stage_setup = false;
@@ -856,6 +1061,12 @@ static void dwc3_ep0_complete_data(struct dwc3 *dwc,
 		if (r)
 			dwc3_gadget_giveback(ep0, r, -ECONNRESET);
 
+#ifdef CONFIG_ARCH_BSP
+		if (r->direction)
+			dwc->eps[1]->trb_enqueue = 0;
+		else
+			dwc->eps[0]->trb_enqueue = 0;
+#endif
 		return;
 	}
 
@@ -897,7 +1108,18 @@ static void dwc3_ep0_complete_status(struct dwc3 *dwc,
 	trb = dwc->ep0_trb;
 
 	trace_dwc3_complete_trb(dep, trb);
-
+#ifdef CONFIG_ARCH_BSP
+	iprec("EP0 TRB Complete:%d raw[%x %x %x %x]BUFSIZE:%d STATUS:0x%x %s%s%s%s CTL:0x%x",
+			dep->trb_enqueue,
+			trb->bpl, trb->bph, trb->size, trb->ctrl,
+			trb->size & DWC3_TRB_SIZE_MASK,
+			DWC3_TRB_SIZE_TRBSTS(trb->size),
+			(trb->ctrl & DWC3_TRB_CTRL_IOC) ? "IOC " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CSP) ? "CSP " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CHN) ? "CHN " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_LST) ? "LST " : "",
+			((trb->ctrl >> 4) & 0x3f));
+#endif
 	if (!list_empty(&dep->pending_list)) {
 		r = next_request(&dep->pending_list);
 
@@ -921,7 +1143,19 @@ static void dwc3_ep0_complete_status(struct dwc3 *dwc,
 		dwc->setup_packet_pending = true;
 
 	dwc->ep0state = EP0_SETUP_PHASE;
+#ifdef CONFIG_ARCH_BSP
+#ifdef STATUS_PHASE_APPEND_SETUP
+	if (dwc->is_status_append_setup) {
+		iprec(" == skip prepare next SETUP packet ==");
+	} else {
+		dwc3_ep0_out_start(dwc);
+	}
+#else
 	dwc3_ep0_out_start(dwc);
+#endif
+#else // CONFIG_ARCH_BSP
+	dwc3_ep0_out_start(dwc);
+#endif // CONFIG_ARCH_BSP
 }
 
 static void dwc3_ep0_xfer_complete(struct dwc3 *dwc,
@@ -935,7 +1169,19 @@ static void dwc3_ep0_xfer_complete(struct dwc3 *dwc,
 
 	switch (dwc->ep0state) {
 	case EP0_SETUP_PHASE:
+#ifdef CONFIG_ARCH_BSP
+#ifdef STATUS_PHASE_APPEND_SETUP
+		if (dwc->is_status_append_setup) {
+			dwc3_ep0_append_inspect_setup(dwc, event);
+		} else {
+			dwc3_ep0_inspect_setup(dwc, event);
+		}
+#else
 		dwc3_ep0_inspect_setup(dwc, event);
+#endif
+#else // CONFIG_ARCH_BSP
+		dwc3_ep0_inspect_setup(dwc, event);
+#endif // CONFIG_ARCH_BSP
 		break;
 
 	case EP0_DATA_PHASE:
@@ -1035,6 +1281,8 @@ static void __dwc3_ep0_do_control_data(struct dwc3 *dwc,
 	WARN_ON(ret < 0);
 }
 
+#ifndef CONFIG_ARCH_BSP
+#ifndef STATUS_PHASE_APPEND_SETUP
 static int dwc3_ep0_start_control_status(struct dwc3_ep *dep)
 {
 	struct dwc3		*dwc = dep->dwc;
@@ -1046,10 +1294,20 @@ static int dwc3_ep0_start_control_status(struct dwc3_ep *dep)
 	dwc3_ep0_prepare_one_trb(dep, dwc->ep0_trb_addr, 0, type, false);
 	return dwc3_ep0_start_trans(dep);
 }
+#endif
+#endif // CONFIG_ARCH_BSP
 
 static void __dwc3_ep0_do_control_status(struct dwc3 *dwc, struct dwc3_ep *dep)
 {
+#ifdef CONFIG_ARCH_BSP
+#ifdef STATUS_PHASE_APPEND_SETUP
+	WARN_ON(dwc3_ep0_start_control_status_append_next_setup(dep));
+#else
 	WARN_ON(dwc3_ep0_start_control_status(dep));
+#endif
+#else // CONFIG_ARCH_BSP
+	WARN_ON(dwc3_ep0_start_control_status(dep));
+#endif // CONFIG_ARCH_BSP
 }
 
 static void dwc3_ep0_do_control_status(struct dwc3 *dwc,
@@ -1093,6 +1351,16 @@ static void dwc3_ep0_end_control_data(struct dwc3 *dwc, struct dwc3_ep *dep)
 static void dwc3_ep0_xfernotready(struct dwc3 *dwc,
 		const struct dwc3_event_depevt *event)
 {
+#ifdef CONFIG_ARCH_BSP
+	iprec("ep0xfernotready event:0x%x params:0x%x[%d] status:0x%x ev_type:0x%x ep0stage:%s ep:%d SOFFN=0x%04X",
+			*event, event->parameters, event->parameters,
+			event->status, event->endpoint_event,
+			(dwc->ep0state == EP0_SETUP_PHASE) ? " Setup" :
+			(dwc->ep0state == EP0_DATA_PHASE) ? " Data" :
+			(dwc->ep0state == EP0_STATUS_PHASE) ? " Status" : " Unknown",
+			event->endpoint_number,
+			DWC3_DSTS_SOFFN(dwc3_readl(dwc->regs, DWC3_DSTS)));
+#endif
 	switch (event->status) {
 	case DEPEVT_STATUS_CONTROL_DATA:
 		/*

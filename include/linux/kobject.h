@@ -77,6 +77,11 @@ struct kobject {
 	unsigned int state_add_uevent_sent:1;
 	unsigned int state_remove_uevent_sent:1;
 	unsigned int uevent_suppress:1;
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_SYSFS_MINI_OPT
+	unsigned int sysfs_file_suppress:1;
+#endif
+#endif
 };
 
 extern __printf(2, 3)

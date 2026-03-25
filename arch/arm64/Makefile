@@ -158,6 +158,11 @@ all:	Image.gz
 Image: vmlinux
 	$(Q)$(MAKE) $(build)=$(boot) $(boot)/$@
 
+ifdef CONFIG_ARCH_BSP
+uImage: Image dtbs
+	$(Q)$(MAKE) $(build)=$(boot) $(boot)/$@
+endif
+
 Image.%: Image
 	$(Q)$(MAKE) $(build)=$(boot) $(boot)/$@
 

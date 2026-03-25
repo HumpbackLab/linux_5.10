@@ -22,6 +22,10 @@
 #include <linux/usb/ch9.h>
 #include <linux/usb/gadget.h>
 
+#ifdef CONFIG_ARCH_BSP
+#include <linux/iprec.h>
+#endif
+
 #include "debug.h"
 #include "core.h"
 #include "gadget.h"
@@ -147,7 +151,11 @@ int dwc3_gadget_set_link_state(struct dwc3 *dwc, enum dwc3_link_state state)
  * if it is point to the link TRB, wrap around to the beginning. The
  * link TRB is always at the last TRB entry.
  */
+#ifdef CONFIG_ARCH_BSP
+static void dwc3_ep_inc_trb(u16 *index)
+#else
 static void dwc3_ep_inc_trb(u8 *index)
+#endif
 {
 	(*index)++;
 	if (*index == (DWC3_TRB_NUM - 1))
@@ -255,7 +263,9 @@ int dwc3_send_gadget_generic_command(struct dwc3 *dwc, unsigned int cmd,
 	}
 
 	trace_dwc3_gadget_generic_cmd(cmd, param, status);
-
+#ifdef CONFIG_ARCH_BSP
+	iprec("Generic Cmd:0x%x parms:0x%x status: %d ret: %d", cmd, param, status, ret);
+#endif
 	return ret;
 }
 
@@ -415,6 +425,11 @@ int dwc3_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
 		reg |= saved_config;
 		dwc3_writel(dwc->regs, DWC3_GUSB2PHYCFG(0), reg);
 	}
+#ifdef CONFIG_ARCH_BSP
+	iprec("       --> EP%d Cmd:0x%x p0:0x%x p1:0x%x p2:0x%x flag:0x%x ret:%d",
+			dep->number, cmd, params->param0, params->param1,
+			params->param2, dep->flags, ret);
+#endif
 
 	return ret;
 }
@@ -676,7 +691,9 @@ static int __dwc3_gadget_ep_enable(struct dwc3_ep *dep, unsigned int action)
 
 		dep->type = usb_endpoint_type(desc);
 		dep->flags |= DWC3_EP_ENABLED;
-
+#ifdef CONFIG_ARCH_BSP
+		dep->flags &= ~DWC3_EP_END_TRANSFER_PENDING;
+#endif
 		reg = dwc3_readl(dwc->regs, DWC3_DALEPENA);
 		reg |= DWC3_DALEPENA_EP(dep->number);
 		dwc3_writel(dwc->regs, DWC3_DALEPENA, reg);
@@ -757,8 +774,11 @@ out:
 static void dwc3_remove_requests(struct dwc3 *dwc, struct dwc3_ep *dep, int status)
 {
 	struct dwc3_request		*req;
-
+#ifdef CONFIG_ARCH_BSP
+	dwc3_stop_active_transfer(dep, true, true);
+#else
 	dwc3_stop_active_transfer(dep, true, false);
+#endif
 
 	/* - giveback all requests to gadget driver */
 	while (!list_empty(&dep->started_list)) {
@@ -933,10 +953,17 @@ static void dwc3_gadget_ep_free_request(struct usb_ep *ep,
  * index is 0, we will wrap backwards, skip the link TRB, and return
  * the one just before that.
  */
+#ifdef CONFIG_ARCH_BSP
+static struct dwc3_trb *dwc3_ep_prev_trb(struct dwc3_ep *dep, u16 index)
+#else
 static struct dwc3_trb *dwc3_ep_prev_trb(struct dwc3_ep *dep, u8 index)
+#endif
 {
+#ifdef CONFIG_ARCH_BSP
+	u16 tmp = index;
+#else
 	u8 tmp = index;
-
+#endif
 	if (!tmp)
 		tmp = DWC3_TRB_NUM - 1;
 
@@ -945,8 +972,11 @@ static struct dwc3_trb *dwc3_ep_prev_trb(struct dwc3_ep *dep, u8 index)
 
 static u32 dwc3_calc_trbs_left(struct dwc3_ep *dep)
 {
+#ifdef CONFIG_ARCH_BSP
+	u16			trbs_left;
+#else
 	u8			trbs_left;
-
+#endif
 	/*
 	 * If the enqueue & dequeue are equal then the TRB ring is either full
 	 * or empty. It's considered full when there are DWC3_TRB_NUM-1 of TRBs
@@ -996,7 +1026,9 @@ static void dwc3_prepare_one_trb(struct dwc3_ep *dep,
 	struct dwc3		*dwc = dep->dwc;
 	struct usb_gadget	*gadget = dwc->gadget;
 	enum usb_device_speed	speed = gadget->speed;
-
+#ifdef CONFIG_ARCH_BSP
+	unsigned int chain_skip = 0;
+#endif
 	if (use_bounce_buffer)
 		dma = dep->dwc->bounce_addr;
 	else if (req->request.num_sgs > 0)
@@ -1024,6 +1056,7 @@ static void dwc3_prepare_one_trb(struct dwc3_ep *dep,
 		break;
 
 	case USB_ENDPOINT_XFER_ISOC:
+#ifndef CONFIG_ARCH_BSP
 		if (!node) {
 			trb->ctrl = DWC3_TRBCTL_ISOCHRONOUS_FIRST;
 
@@ -1065,6 +1098,30 @@ static void dwc3_prepare_one_trb(struct dwc3_ep *dep,
 		} else {
 			trb->ctrl = DWC3_TRBCTL_ISOCHRONOUS;
 		}
+#else
+		if (!node) {
+			trb->ctrl = DWC3_TRBCTL_ISOCHRONOUS_FIRST;
+			if (speed == USB_SPEED_HIGH) {
+				struct usb_ep *ep = &dep->endpoint;
+				unsigned int mult = 2;
+				unsigned int maxp = usb_endpoint_maxp(ep->desc);
+
+				if (trb_length <= (2 * maxp)) // at most 2 packets in high-speed
+					mult--;
+
+				if (trb_length <= maxp)
+					mult--;
+
+				trb->size |= DWC3_TRB_SIZE_PCM1(mult);
+				chain_skip = 1;
+			}
+			if (speed == USB_SPEED_SUPER)
+				chain_skip = 1;
+		} else {
+			chain_skip = 1;
+			trb->ctrl = DWC3_TRBCTL_ISOCHRONOUS;
+		}
+#endif
 
 		if (!no_interrupt && !chain)
 			trb->ctrl |= DWC3_TRB_CTRL_ISP_IMI;
@@ -1098,7 +1155,11 @@ static void dwc3_prepare_one_trb(struct dwc3_ep *dep,
 	if ((!no_interrupt && !chain) || must_interrupt)
 		trb->ctrl |= DWC3_TRB_CTRL_IOC;
 
+#ifdef CONFIG_ARCH_BSP
+	if ((!chain_skip) && chain)
+#else
 	if (chain)
+#endif
 		trb->ctrl |= DWC3_TRB_CTRL_CHN;
 	else if (dep->stream_capable && is_last)
 		trb->ctrl |= DWC3_TRB_CTRL_LST;
@@ -1125,6 +1186,181 @@ static void dwc3_prepare_one_trb(struct dwc3_ep *dep,
 
 	trace_dwc3_prepare_trb(dep, trb);
 }
+
+#ifdef CONFIG_ARCH_BSP
+static int __dwc3_gadget_get_frame(struct dwc3 *dwc);
+static int __dwc3_iprec_preparing_trbs(struct dwc3_ep *dep, int from, int start_sof);
+
+static void dwc3_ep_enable_link_trb(struct dwc3_ep *dep)
+{
+	struct dwc3_trb	*trb_link;
+
+	if (dep->number <= 1)
+		return ;
+
+	trb_link = &dep->trb_pool[DWC3_TRB_NUM - 1];
+	trb_link->size = 0;
+	trb_link->ctrl |= DWC3_TRBCTL_LINK_TRB;
+	trb_link->ctrl |= DWC3_TRB_CTRL_HWO;
+}
+
+static void __dwc3_prepare_one_trb_for_uvc(struct dwc3_ep *dep, struct dwc3_trb *trb,
+		dma_addr_t dma, unsigned length, unsigned length_second, unsigned chain, unsigned last, unsigned no_interrupt)
+{
+	struct dwc3		*dwc = dep->dwc;
+	struct usb_gadget	*gadget = dwc->gadget;
+	enum usb_device_speed	speed = gadget->speed;
+
+	trb->size = DWC3_TRB_SIZE_LENGTH(length);
+	trb->bpl = lower_32_bits(dma);
+	trb->bph = upper_32_bits(dma);
+
+	if (usb_endpoint_xfer_isoc(dep->endpoint.desc)) {
+		if (chain)
+			trb->ctrl = DWC3_TRBCTL_ISOCHRONOUS_FIRST;
+		else
+			trb->ctrl = DWC3_TRBCTL_ISOCHRONOUS;
+		/* always enable Interrupt on Missed ISOC */
+		trb->ctrl |= DWC3_TRB_CTRL_ISP_IMI;
+	} else if (usb_endpoint_xfer_bulk(dep->endpoint.desc)) {
+		trb->ctrl = DWC3_TRBCTL_NORMAL;
+	}
+
+	if (chain) {
+		trb->ctrl |= DWC3_TRB_CTRL_CHN;
+
+		if (speed == USB_SPEED_HIGH && usb_endpoint_xfer_isoc(dep->endpoint.desc)) {
+				struct usb_ep *ep = &dep->endpoint;
+				unsigned int mult = 2;
+				unsigned int maxp = usb_endpoint_maxp(ep->desc);
+				unsigned int total = length + length_second;
+
+				if (total <= (2 * maxp))
+					mult--;
+
+				if (total <= maxp)
+					mult--;
+
+				trb->size |= DWC3_TRB_SIZE_PCM1(mult);
+		}
+
+	} else {
+		if (dep->stream_capable && last)
+			trb->ctrl |= DWC3_TRB_CTRL_LST;
+	}
+
+	if (!no_interrupt && !chain)
+		trb->ctrl |= DWC3_TRB_CTRL_ISP_IMI;
+
+	if (last || (dwc3_calc_trbs_left(dep) == 1))
+		trb->ctrl |= DWC3_TRB_CTRL_IOC;
+
+	trb->ctrl |= DWC3_TRB_CTRL_HWO;
+
+	dwc3_ep_inc_enq(dep);
+
+	if (last)
+		iprec(" %s Prepare TRB:%04d in pool[0x%x] [%x %x %x %x] %d length:%d %s%s%s%sHWO CTL%d",
+			dep->name, dep->trb_enqueue, dep->trb_pool_dma, trb->bpl, trb->bph, trb->size, trb->ctrl,
+			(trb->size >> 24) & 0x3, trb->size & DWC3_TRB_SIZE_MASK,
+			(trb->ctrl & DWC3_TRB_CTRL_IOC) ? "IOC " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CSP) ? "CSP " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CHN) ? "CHN " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_LST) ? "LST " : "",
+			((trb->ctrl >> 4) & 0x3f));
+}
+
+static void dwc3_prepare_one_trb_for_uvc(struct dwc3_ep *dep,
+		struct dwc3_request *req, struct scatterlist *sg_first, struct scatterlist *sg_second, unsigned last)
+{
+	struct dwc3_trb		*trb;
+	unsigned int		length_first, length_second;
+	dma_addr_t dma_first = 0;
+	dma_addr_t dma_second = 0;
+	int i;
+	u8 *mem = sg_virt(sg_second);
+
+	dma_first = sg_dma_address(sg_first);
+	length_first = sg_dma_len(sg_first);
+
+	for (i = 0; i < 8; i++)
+		dma_second = (dma_second << 8) | mem[i];
+	length_second = (mem[8] << 24) | (mem[9] << 16) | (mem[10] << 8) | (mem[11]);
+	if (length_second == 0) {
+		printk(KERN_EMERG"length_second == 0; [%x %x %x %x %x %x %x %x] [%x %x %x %x]\n",
+			mem[0], mem[1], mem[2], mem[3], mem[4], mem[5], mem[6], mem[7], mem[8], mem[9], mem[10], mem[11]);
+	}
+	trb = &dep->trb_pool[dep->trb_enqueue];
+	if (!req->trb) {
+		dwc3_gadget_move_started_request(req);
+		req->trb = trb;
+		req->trb_dma = dwc3_trb_dma_offset(dep, trb);
+	}
+	req->num_trbs++;
+	__dwc3_prepare_one_trb_for_uvc(dep, trb, dma_first,
+			length_first, length_second, true,
+			false, req->request.no_interrupt);
+
+	trb = &dep->trb_pool[dep->trb_enqueue];
+	if (!req->trb) {
+		dwc3_gadget_move_started_request(req);
+		req->trb = trb;
+		req->trb_dma = dwc3_trb_dma_offset(dep, trb);
+	}
+	req->num_trbs++;
+	__dwc3_prepare_one_trb_for_uvc(dep, trb, dma_second,
+			length_second, 0, false,
+			last, req->request.no_interrupt);
+}
+
+static int dwc3_prepare_trbs_sg_uvc(struct dwc3_ep *dep,
+		struct dwc3_request *req)
+{
+	struct scatterlist *sg = req->start_sg;
+	struct scatterlist *s;
+	unsigned int remaining = req->request.num_mapped_sgs
+		- req->num_queued_sgs;
+	unsigned int num_trbs = req->num_trbs;
+	unsigned int last = false;
+	int		i;
+
+	for (i = 0, s = sg; i < remaining; i += 2) {
+		if (sg_is_last(sg_next(s)))
+			last = true;
+
+		dwc3_prepare_one_trb_for_uvc(dep, req, s, sg_next(s), last);
+
+		if (!last) {
+			s = sg_next(s);
+			req->start_sg = sg_next(s);
+		}
+
+		req->num_queued_sgs += 2;
+		req->num_pending_sgs -= 2;
+
+		if (!dwc3_calc_trbs_left(dep))
+			break;
+
+		s = sg_next(s);
+	}
+
+	if (usb_endpoint_xfer_isoc(dep->endpoint.desc))
+		return 0;
+
+	if (req->request.zero) {
+		struct dwc3_trb	*trb;
+
+		req->needs_extra_trb = true;
+
+		/* Now prepare one extra TRB to handle ZLP */
+		trb = &dep->trb_pool[dep->trb_enqueue];
+		req->num_trbs++;
+		dwc3_prepare_one_trb(dep, req, 0, 0, 1, true, false);
+	}
+
+	return req->num_trbs - num_trbs;
+}
+#endif
 
 static bool dwc3_needs_extra_trb(struct dwc3_ep *dep, struct dwc3_request *req)
 {
@@ -1165,9 +1401,20 @@ static int dwc3_prepare_last_sg(struct dwc3_ep *dep,
 	req->needs_extra_trb = num_trbs > 1;
 
 	/* Prepare a normal TRB */
+#ifdef CONFIG_ARCH_BSP
+	if (req->direction || req->request.length) {
+		if (usb_endpoint_xfer_isoc(dep->endpoint.desc))
+			dwc3_prepare_one_trb(dep, req, entry_length,
+				req->needs_extra_trb, 0, false, false);
+		else
+			dwc3_prepare_one_trb(dep, req, entry_length,
+				req->needs_extra_trb, node, false, false);
+	}
+#else
 	if (req->direction || req->request.length)
 		dwc3_prepare_one_trb(dep, req, entry_length,
 				req->needs_extra_trb, node, false, false);
+#endif
 
 	/* Prepare extra TRBs for ZLP and MPS OUT transfer alignment */
 	if ((!req->direction && !req->request.length) || req->needs_extra_trb)
@@ -1189,6 +1436,12 @@ static int dwc3_prepare_trbs_sg(struct dwc3_ep *dep,
 		- req->num_queued_sgs;
 	unsigned int num_trbs = req->num_trbs;
 	bool needs_extra_trb = dwc3_needs_extra_trb(dep, req);
+#if defined(CONFIG_ARCH_BSP)
+	int		frame_number = __dwc3_gadget_get_frame(dep->dwc);
+	int current_trb_enqueue = dep->trb_enqueue;
+	if (req->request.uvc_performance_mode == 1)
+		return dwc3_prepare_trbs_sg_uvc(dep, req);
+#endif
 
 	/*
 	 * If we resume preparing the request, then get the remaining length of
@@ -1234,9 +1487,17 @@ static int dwc3_prepare_trbs_sg(struct dwc3_ep *dep,
 					num_trbs_left <= 2 &&
 					sg_dma_len(sg_next(s)) >= length))
 				must_interrupt = true;
-
+#ifdef CONFIG_ARCH_BSP
+			if (usb_endpoint_xfer_isoc(dep->endpoint.desc))
+				dwc3_prepare_one_trb(dep, req, trb_length, 1, 0, false,
+					must_interrupt);
+			else
+				dwc3_prepare_one_trb(dep, req, trb_length, 1, i, false,
+					must_interrupt);
+#else
 			dwc3_prepare_one_trb(dep, req, trb_length, 1, i, false,
 					must_interrupt);
+#endif
 		}
 
 		/*
@@ -1266,6 +1527,9 @@ static int dwc3_prepare_trbs_sg(struct dwc3_ep *dep,
 			break;
 	}
 
+#if defined(CONFIG_ARCH_BSP)
+	__dwc3_iprec_preparing_trbs(dep, current_trb_enqueue, frame_number);
+#endif
 	return req->num_trbs - num_trbs;
 }
 
@@ -1357,6 +1621,89 @@ static int dwc3_prepare_trbs(struct dwc3_ep *dep)
 	return ret;
 }
 
+#ifdef CONFIG_ARCH_BSP
+static void __dwc3_dwc3_iprec_prepare_one_trb(struct dwc3_ep *dep, struct dwc3_trb *trb,
+				int index, int sof_number, char *data)
+{
+	if (data != NULL) {
+		iprec(" %s Prepare TRB:%04d [%x %x %x %x] [%02x%02x %02x%02x %02x%02x %02x%02x] %d length:%d %s%s%s%sHWO CTL%d "
+              "SOFFN:0x%04X",
+			dep->name, index, trb->bpl, trb->bph, trb->size, trb->ctrl,
+			data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
+			(trb->size >> 24) & 0x3, trb->size & DWC3_TRB_SIZE_MASK,
+			(trb->ctrl & DWC3_TRB_CTRL_IOC) ? "IOC " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CSP) ? "CSP " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CHN) ? "CHN " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_LST) ? "LST " : "",
+			((trb->ctrl >> 4) & 0x3f),
+			sof_number);
+	} else {
+		iprec(" %s Prepare TRB:%04d [%x %x %x %x] %d length:%d %s%s%s%sHWO CTL%d SOFFN:0x%04X",
+			dep->name, index, trb->bpl, trb->bph, trb->size, trb->ctrl,
+			(trb->size >> 24) & 0x3, trb->size & DWC3_TRB_SIZE_MASK,
+			(trb->ctrl & DWC3_TRB_CTRL_IOC) ? "IOC " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CSP) ? "CSP " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_CHN) ? "CHN " : "",
+			(trb->ctrl & DWC3_TRB_CTRL_LST) ? "LST " : "",
+			((trb->ctrl >> 4) & 0x3f),
+			sof_number);
+	}
+	return;
+}
+
+static int __dwc3_iprec_preparing_trbs(struct dwc3_ep *dep, int from, int start_sof)
+{
+	struct dwc3_trb *trb;
+	char *data = NULL;
+	phys_addr_t buffer_pointer_phy_addr;
+	void *buffer_pointer_virt_addr;
+	int end_trb_index = dep->trb_enqueue;
+
+	/* Record First trb  */
+	trb = &dep->trb_pool[from];
+	buffer_pointer_phy_addr = (((u64)trb->bph << 32) | trb->bpl); // shift for higher 32 bit address
+	buffer_pointer_virt_addr = phys_to_virt(buffer_pointer_phy_addr);
+	data = buffer_pointer_virt_addr;
+	if ((trb->size & DWC3_TRB_SIZE_MASK) >= 8) { // just record 8 byte
+		__dwc3_dwc3_iprec_prepare_one_trb(dep, trb, from, start_sof, data);
+	} else {
+		__dwc3_dwc3_iprec_prepare_one_trb(dep, trb, from, start_sof, NULL);
+	}
+
+	/* Record Last trb */
+	if ((end_trb_index - from) == 1)
+		return 0;
+	if ((from - end_trb_index) == (DWC3_TRB_NUM - 1))
+		return 0;
+
+	trb = dwc3_ep_prev_trb(dep, end_trb_index);
+	buffer_pointer_phy_addr = (((u64)trb->bph << 32) | trb->bpl); // shift for higher 32 bit address
+	buffer_pointer_virt_addr = phys_to_virt(buffer_pointer_phy_addr);
+	data = buffer_pointer_virt_addr;
+	if ((trb->size & DWC3_TRB_SIZE_MASK) >= 8) { // just record 8 byte
+		__dwc3_dwc3_iprec_prepare_one_trb(dep, trb, end_trb_index - 1,
+						__dwc3_gadget_get_frame(dep->dwc), data);
+	} else {
+		__dwc3_dwc3_iprec_prepare_one_trb(dep, trb, end_trb_index - 1,
+						__dwc3_gadget_get_frame(dep->dwc), NULL);
+	}
+
+	return 0;
+}
+
+static bool __dwc3_gadget_target_frame_elapsed(struct dwc3_ep *dep)
+{
+	u16 cframe =  __dwc3_gadget_get_frame(dep->dwc);
+	u16 eframe = dep->frame_number & DWC3_EVENT_PRAM_MAX_SOFFN;
+
+	if (eframe == cframe)
+		return true;
+
+	return (((eframe - cframe) & DWC3_EVENT_PRAM_MAX_SOFFN)
+		> DWC3_EVENT_PRAM_MAX_SOFFN / 2);
+}
+#endif
+
 static void dwc3_gadget_ep_cleanup_cancelled_requests(struct dwc3_ep *dep);
 
 static int __dwc3_gadget_kick_transfer(struct dwc3_ep *dep)
@@ -1366,7 +1713,9 @@ static int __dwc3_gadget_kick_transfer(struct dwc3_ep *dep)
 	int				starting;
 	int				ret;
 	u32				cmd;
-
+#ifdef CONFIG_ARCH_BSP
+	struct dwc3  *dwc = dep->dwc;
+#endif
 	/*
 	 * Note that it's normal to have no new TRBs prepared (i.e. ret == 0).
 	 * This happens when we need to stop and restart a transfer such as in
@@ -1387,6 +1736,9 @@ static int __dwc3_gadget_kick_transfer(struct dwc3_ep *dep)
 
 	req = next_request(&dep->started_list);
 	if (!req) {
+#ifdef CONFIG_ARCH_BSP
+		iprec("%s dep->started_list is empty! epnum:%d", __func__, dep->number);
+#endif
 		dep->flags |= DWC3_EP_PENDING_REQUEST;
 		return 0;
 	}
@@ -1396,6 +1748,18 @@ static int __dwc3_gadget_kick_transfer(struct dwc3_ep *dep)
 	if (starting) {
 		params.param0 = upper_32_bits(req->trb_dma);
 		params.param1 = lower_32_bits(req->trb_dma);
+#ifdef CONFIG_ARCH_BSP
+		if (usb_endpoint_xfer_isoc(dep->endpoint.desc)) {
+			while (__dwc3_gadget_target_frame_elapsed(dep))
+				dep->frame_number = DWC3_ALIGN_FRAME(dep, 1);
+
+			// For FPGA, need more time, so set 5 interval advanced.
+			if (dwc->is_fpga)
+				dep->frame_number = DWC3_ALIGN_FRAME(dep, 5);
+			else
+				dep->frame_number = DWC3_ALIGN_FRAME(dep, 1);
+		}
+#endif
 		cmd = DWC3_DEPCMD_STARTTRANSFER;
 
 		if (dep->stream_capable)
@@ -1403,15 +1767,25 @@ static int __dwc3_gadget_kick_transfer(struct dwc3_ep *dep)
 
 		if (usb_endpoint_xfer_isoc(dep->endpoint.desc))
 			cmd |= DWC3_DEPCMD_PARAM(dep->frame_number);
+#ifdef CONFIG_ARCH_BSP
+		iprec("%s StartXfer TRB:0x%llx cmd:0x%08x sof:(0x%04x)0x%04x current SOFFN:0x%04X",
+			dep->name, req->trb_dma, cmd, dep->frame_number, dep->frame_number & 0x3fff, __dwc3_gadget_get_frame(dep->dwc));
+#endif
 	} else {
 		cmd = DWC3_DEPCMD_UPDATETRANSFER |
 			DWC3_DEPCMD_PARAM(dep->resource_index);
+#ifdef CONFIG_ARCH_BSP
+			iprec("%s UpdateXfer cmd:0x%x", dep->name, cmd);
+#endif
 	}
 
 	ret = dwc3_send_gadget_ep_cmd(dep, cmd, &params);
 	if (ret < 0) {
 		struct dwc3_request *tmp;
-
+#ifdef CONFIG_ARCH_BSP
+		iprec("%s Send cmd fail ret:%d  cmd:0x%x SOFFN:0x%X", dep->name, ret,
+			dwc3_readl(dep->regs, DWC3_DEPCMD), __dwc3_gadget_get_frame(dep->dwc));
+#endif
 		if (ret == -EAGAIN)
 			return ret;
 
@@ -1603,6 +1977,9 @@ static int __dwc3_gadget_start_isoc(struct dwc3_ep *dep)
 
 	if (list_empty(&dep->pending_list) &&
 	    list_empty(&dep->started_list)) {
+#ifdef CONFIG_ARCH_BSP
+		iprec("%s %s ran out of requests!", __func__, dep->name);
+#endif
 		dep->flags |= DWC3_EP_PENDING_REQUEST;
 		return -EAGAIN;
 	}
@@ -1634,7 +2011,12 @@ static int __dwc3_gadget_start_isoc(struct dwc3_ep *dep)
 		if (rollover)
 			dep->frame_number += BIT(14);
 	}
+#ifdef CONFIG_ARCH_BSP
+	while (__dwc3_gadget_target_frame_elapsed(dep))
+		dep->frame_number = DWC3_ALIGN_FRAME(dep, 1);
 
+	dep->frame_number = DWC3_ALIGN_FRAME(dep, 1);
+#endif
 	for (i = 0; i < DWC3_ISOC_MAX_RETRIES; i++) {
 		dep->frame_number = DWC3_ALIGN_FRAME(dep, i + 1);
 
@@ -1650,6 +2032,11 @@ static int __dwc3_gadget_start_isoc(struct dwc3_ep *dep)
 	 */
 	if (ret == -EAGAIN)
 		ret = __dwc3_stop_active_transfer(dep, false, true);
+#ifdef CONFIG_ARCH_BSP
+	if (ret == 0) {
+		dep->flags &= ~DWC3_EP_PENDING_REQUEST;
+	}
+#endif
 
 	return ret;
 }
@@ -1705,6 +2092,35 @@ static int __dwc3_gadget_ep_queue(struct dwc3_ep *dep, struct dwc3_request *req)
 	 * Without this trick, we are very, very likely gonna get Bus Expiry
 	 * errors which will force us issue EndTransfer command.
 	 */
+#ifdef CONFIG_ARCH_BSP
+	if (usb_endpoint_xfer_isoc(dep->endpoint.desc)) {
+		if (!(dep->flags & DWC3_EP_PENDING_REQUEST) &&
+				!(dep->flags & DWC3_EP_TRANSFER_STARTED))
+			return 0;
+		if (req->request.num_sgs) { // UVC
+			if (dep->resource_index && list_empty(&dep->started_list)) {
+				iprec("   %s Pending EndXfer idx: %d flag: 0x%x",
+						dep->name, dep->resource_index, dep->flags);
+				dwc3_stop_active_transfer(dep, true, true);
+				return 0;
+			}
+		} else { // UAC
+			if (!(dep->flags & DWC3_EP_PENDING_REQUEST) &&
+					!(dep->flags & DWC3_EP_TRANSFER_STARTED)) {
+				return 0;
+			}
+		}
+
+		if ((dep->flags & DWC3_EP_PENDING_REQUEST)) {
+			if (!(dep->flags & DWC3_EP_TRANSFER_STARTED)) {
+				iprec("%s calling start isoc %s flag:%x", __func__, dep->name, dep->flags);
+				return __dwc3_gadget_start_isoc(dep);
+			}
+		}
+		if (req->request.num_sgs)
+			return 0;
+	}
+#else
 	if (usb_endpoint_xfer_isoc(dep->endpoint.desc)) {
 		if (!(dep->flags & DWC3_EP_PENDING_REQUEST) &&
 				!(dep->flags & DWC3_EP_TRANSFER_STARTED))
@@ -1715,6 +2131,7 @@ static int __dwc3_gadget_ep_queue(struct dwc3_ep *dep, struct dwc3_request *req)
 				return __dwc3_gadget_start_isoc(dep);
 		}
 	}
+#endif // CONFIG_ARCH_BSP
 
 	__dwc3_gadget_kick_transfer(dep);
 
@@ -2374,6 +2791,11 @@ static int __dwc3_gadget_start(struct dwc3 *dwc)
 	}
 
 	/* begin to receive SETUP packets */
+#ifdef CONFIG_ARCH_BSP
+#ifdef STATUS_PHASE_APPEND_SETUP
+	dwc->is_status_append_setup = 0;
+#endif
+#endif
 	dwc->ep0state = EP0_SETUP_PHASE;
 	dwc->link_state = DWC3_LINK_STATE_SS_DIS;
 	dwc->delayed_status = false;
@@ -2888,6 +3310,10 @@ static int dwc3_gadget_ep_cleanup_completed_request(struct dwc3_ep *dep,
 {
 	int request_status;
 	int ret;
+#ifdef CONFIG_ARCH_BSP
+	struct dwc3_trb *trb;
+	int current_dequeue_index = dep->trb_dequeue;
+#endif
 
 	if (req->request.num_mapped_sgs)
 		ret = dwc3_gadget_ep_reclaim_trb_sg(dep, req, event,
@@ -2895,11 +3321,32 @@ static int dwc3_gadget_ep_cleanup_completed_request(struct dwc3_ep *dep,
 	else
 		ret = dwc3_gadget_ep_reclaim_trb_linear(dep, req, event,
 				status);
-
+#ifdef CONFIG_ARCH_BSP
+	if ((status == -EXDEV) && (usb_endpoint_xfer_isoc(dep->endpoint.desc))) {
+		iprec("Miss isoc and after ep_reclaim_trb, ret == %d", ret);
+	}
+#endif
 	req->request.actual = req->request.length - req->remaining;
-
-	if (!dwc3_gadget_ep_request_completed(req))
-		goto out;
+#ifdef CONFIG_ARCH_BSP
+	trb = &dep->trb_pool[current_dequeue_index];
+	if (!(trb->ctrl & DWC3_TRB_CTRL_HWO)) {
+		 iprec("%s Complete TRB:%04d [%x %x %x %x] flag:0x%x status:0x%x SOFFN:0x%04X",
+				dep->name, dep->trb_dequeue - 1, trb->bpl, trb->bph, trb->size, trb->ctrl,
+				dep->flags, status, __dwc3_gadget_get_frame(dep->dwc));
+	}
+#endif
+	if (!dwc3_gadget_ep_request_completed(req)) {
+		if (usb_endpoint_xfer_isoc(dep->endpoint.desc) &&
+			(event->status & DEPEVT_STATUS_MISSED_ISOC)) {
+			dwc3_gadget_ep_skip_trbs(dep, req);
+		} else {
+#ifdef CONFIG_ARCH_BSP
+			iprec("%s req not completed", dep->name);
+#endif
+			__dwc3_gadget_kick_transfer(dep);
+			goto out;
+		}
+	}
 
 	if (req->needs_extra_trb) {
 		ret = dwc3_gadget_ep_reclaim_trb_linear(dep, req, event,
@@ -2996,13 +3443,16 @@ static bool dwc3_gadget_endpoint_trbs_complete(struct dwc3_ep *dep,
 		return no_started_trb;
 
 	if (usb_endpoint_xfer_isoc(dep->endpoint.desc) &&
-		list_empty(&dep->started_list) &&
-		(list_empty(&dep->pending_list) || status == -EXDEV))
+		list_empty(&dep->started_list) && list_empty(&dep->pending_list))
 		dwc3_stop_active_transfer(dep, true, true);
 	else if (dwc3_gadget_ep_should_continue(dep))
 		if (__dwc3_gadget_kick_transfer(dep) == 0)
 			no_started_trb = false;
-
+#ifdef CONFIG_ARCH_BSP
+	if ((usb_endpoint_xfer_isoc(dep->endpoint.desc)) && list_empty(&dep->started_list) && (status == -EXDEV)) {
+		iprec(" ### Miss isoc skip  dwc3_stop_active_transfer ### ");
+	}
+#endif
 out:
 	/*
 	 * WORKAROUND: This is the 2nd half of U1/U2 -> U0 workaround.
@@ -3048,7 +3498,12 @@ static void dwc3_gadget_endpoint_transfer_in_progress(struct dwc3_ep *dep,
 
 	if (event->status & DEPEVT_STATUS_MISSED_ISOC)
 		status = -EXDEV;
-
+#ifdef CONFIG_ARCH_BSP
+	if ((status == -EXDEV) && (usb_endpoint_xfer_isoc(dep->endpoint.desc))) {
+		iprec("Miss isoc and list_empty(&dep->pending_list) == %d", list_empty(&dep->pending_list));
+		iprec("%s flags: 0%x", dep->name, dep->flags);
+	}
+#endif
 	dwc3_gadget_endpoint_trbs_complete(dep, event, status);
 }
 
@@ -3088,6 +3543,9 @@ static void dwc3_gadget_endpoint_transfer_not_ready(struct dwc3_ep *dep,
 static void dwc3_gadget_endpoint_command_complete(struct dwc3_ep *dep,
 		const struct dwc3_event_depevt *event)
 {
+#ifdef CONFIG_ARCH_BSP
+	u32 reg;
+#endif
 	u8 cmd = DEPEVT_PARAMETER_CMD(event->parameters);
 
 	if (cmd != DWC3_DEPCMD_ENDTRANSFER)
@@ -3101,8 +3559,22 @@ static void dwc3_gadget_endpoint_command_complete(struct dwc3_ep *dep,
 	if (dep->stream_capable)
 		dep->flags |= DWC3_EP_IGNORE_NEXT_NOSTREAM;
 
+#ifdef CONFIG_ARCH_BSP
+	/*
+	 * Ensure that the current state of the endpoint is END_TRANSFER.
+	 * If it is in any other state, do not clear the DWC3_EP_END_TRANSFER_PENDING
+	 * and DWC3_EP_TRANSFER_STARTED flags to avoid modifying the flags
+	 * and affecting the current transfer.
+	 */
+	reg = dwc3_readl(dep->regs, DWC3_DEPCMD);
+	if (DWC3_DEPCMD_CMD(reg) == DWC3_DEPCMD_ENDTRANSFER) {
+		dep->flags &= ~DWC3_EP_END_TRANSFER_PENDING;
+		dep->flags &= ~DWC3_EP_TRANSFER_STARTED;
+	}
+#else
 	dep->flags &= ~DWC3_EP_END_TRANSFER_PENDING;
 	dep->flags &= ~DWC3_EP_TRANSFER_STARTED;
+#endif
 	dwc3_gadget_ep_cleanup_cancelled_requests(dep);
 
 	if (dep->flags & DWC3_EP_PENDING_CLEAR_STALL) {
@@ -3199,7 +3671,21 @@ static void dwc3_endpoint_interrupt(struct dwc3 *dwc,
 {
 	struct dwc3_ep		*dep;
 	u8			epnum = event->endpoint_number;
-
+#ifdef CONFIG_ARCH_BSP
+	if ((event->endpoint_event == DWC3_DEPEVT_XFERINPROGRESS) && (event->status & DEPEVT_STATUS_MISSED_ISOC)) {
+		iprec("event:0x%x params:0x%x[%d] status:0x%x ev_type:0x%x ep%d  miss_isoc", *(u32 *)event,
+				event->parameters, event->parameters, event->status, event->endpoint_event, event->endpoint_number);
+	} else {
+		iprec("event:0x%x params:0x%x[%d] status:0x%x ev_type:0x%x ep%d %s SOFFN=0x%04X", *(u32 *)event,
+				event->parameters, event->parameters, event->status,
+				event->endpoint_event, event->endpoint_number,
+				(event->endpoint_event == 1) ? " XferComplt" :
+				(event->endpoint_event == 2) ? " XferInProg" :
+				(event->endpoint_event == 3) ? " XferNotRdy" :
+				(event->endpoint_event == 7) ? " EpCmdCompt" : "",
+				__dwc3_gadget_get_frame(dwc));
+	}
+#endif
 	dep = dwc->eps[epnum];
 
 	if (!(dep->flags & DWC3_EP_ENABLED)) {
@@ -3225,6 +3711,9 @@ static void dwc3_endpoint_interrupt(struct dwc3 *dwc,
 		break;
 	case DWC3_DEPEVT_EPCMDCMPLT:
 		dwc3_gadget_endpoint_command_complete(dep, event);
+#ifdef CONFIG_ARCH_BSP
+		dwc3_ep_enable_link_trb(dep);
+#endif
 		break;
 	case DWC3_DEPEVT_XFERCOMPLETE:
 		dwc3_gadget_endpoint_transfer_complete(dep, event);
@@ -3339,6 +3828,29 @@ static void dwc3_clear_stall_all_ep(struct dwc3 *dwc)
 	}
 }
 
+#ifdef CONFIG_ARCH_BSP
+static void dwc3_gadget_reset_ep0_status(struct dwc3 *dwc)
+{
+	struct dwc3_ep *dep;
+	struct dwc3_trb *trb;
+
+	if (dwc->ep0state != EP0_SETUP_PHASE) {
+		dep = dwc->eps[0];
+		trb = dwc->ep0_trb;
+		iprec("func:%s  raw[%x %x %x %x]BUFSIZE:%d STATUS:0x%x CTL:0x%x",
+				__func__, trb->bpl, trb->bph, trb->size, trb->ctrl, trb->size & DWC3_TRB_SIZE_MASK,
+				DWC3_TRB_SIZE_TRBSTS(trb->size), ((trb->ctrl >> 4) & 0x3f));
+
+		dwc->ep0_bounced = false;
+		dwc->eps[0]->trb_enqueue = 0;
+		dwc->eps[1]->trb_enqueue = 0;
+		dwc3_stop_active_transfer(dwc->eps[0], true, true);
+		dwc3_stop_active_transfer(dwc->eps[1], true, true);
+		__dwc3_gadget_ep0_set_halt(&dwc->eps[0]->endpoint, 1);
+	}
+}
+#endif
+
 static void dwc3_gadget_disconnect_interrupt(struct dwc3 *dwc)
 {
 	int			reg;
@@ -3357,6 +3869,9 @@ static void dwc3_gadget_disconnect_interrupt(struct dwc3 *dwc)
 	usb_gadget_set_state(dwc->gadget, USB_STATE_NOTATTACHED);
 
 	dwc->connected = false;
+#ifdef CONFIG_ARCH_BSP
+	dwc3_gadget_reset_ep0_status(dwc);
+#endif
 }
 
 static void dwc3_gadget_reset_interrupt(struct dwc3 *dwc)
@@ -3423,6 +3938,10 @@ static void dwc3_gadget_reset_interrupt(struct dwc3 *dwc)
 	reg = dwc3_readl(dwc->regs, DWC3_DCFG);
 	reg &= ~(DWC3_DCFG_DEVADDR_MASK);
 	dwc3_writel(dwc->regs, DWC3_DCFG, reg);
+
+#ifdef CONFIG_ARCH_BSP
+	dwc3_gadget_reset_ep0_status(dwc);
+#endif
 }
 
 static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
@@ -3702,9 +4221,56 @@ static void dwc3_gadget_hibernation_interrupt(struct dwc3 *dwc,
 	/* enter hibernation here */
 }
 
+#ifdef CONFIG_ARCH_BSP
+static void __dwc3_iprec_gadget_interrupt(u32 event_type)
+{
+	switch (event_type) {
+	case DWC3_DEVICE_EVENT_DISCONNECT:
+		iprec("DWC3_DEVICE_EVENT_DISCONNECT");
+		break;
+	case DWC3_DEVICE_EVENT_RESET:
+		iprec("DWC3_DEVICE_EVENT_RESET");
+		break;
+	case DWC3_DEVICE_EVENT_CONNECT_DONE:
+		iprec("DWC3_DEVICE_EVENT_CONNECT_DONE");
+		break;
+	case DWC3_DEVICE_EVENT_WAKEUP:
+		iprec("DWC3_DEVICE_EVENT_WAKEUP");
+		break;
+	case DWC3_DEVICE_EVENT_HIBER_REQ:
+		iprec("DWC3_DEVICE_EVENT_HIBER_REQ");
+		break;
+	case DWC3_DEVICE_EVENT_LINK_STATUS_CHANGE:
+		iprec("DWC3_DEVICE_EVENT_LINK_STATUS_CHANGE");
+		break;
+	case DWC3_DEVICE_EVENT_EOPF:
+		iprec("DWC3_DEVICE_EVENT_EOPF");
+		break;
+	case DWC3_DEVICE_EVENT_SOF:
+		iprec("DWC3_DEVICE_EVENT_SOF");
+		break;
+	case DWC3_DEVICE_EVENT_ERRATIC_ERROR:
+		iprec("DWC3_DEVICE_EVENT_ERRATIC_ERROR");
+		break;
+	case DWC3_DEVICE_EVENT_CMD_CMPL:
+		iprec("DWC3_DEVICE_EVENT_CMD_CMPL");
+		break;
+	case DWC3_DEVICE_EVENT_OVERFLOW:
+		iprec("DWC3_DEVICE_EVENT_OVERFLOW");
+		break;
+	default:
+		iprec("Unknown event 0x%x", event_type);
+		break;
+	}
+}
+#endif
+
 static void dwc3_gadget_interrupt(struct dwc3 *dwc,
 		const struct dwc3_event_devt *event)
 {
+#ifdef CONFIG_ARCH_BSP
+	__dwc3_iprec_gadget_interrupt(event->type);
+#endif
 	switch (event->type) {
 	case DWC3_DEVICE_EVENT_DISCONNECT:
 		dwc3_gadget_disconnect_interrupt(dwc);
@@ -3855,7 +4421,9 @@ static irqreturn_t dwc3_check_event_buf(struct dwc3_event_buffer *evt)
 	count &= DWC3_GEVNTCOUNT_MASK;
 	if (!count)
 		return IRQ_NONE;
-
+#ifdef CONFIG_ARCH_BSP
+	iprec("%s, count: %d SOFFN=0x%04X", __func__, count, __dwc3_gadget_get_frame(dwc));
+#endif
 	evt->count = count;
 	evt->flags |= DWC3_EVENT_PENDING;
 

@@ -18,6 +18,11 @@ config PRINTK_TIME
 	  The behavior is also controlled by the kernel command line
 	  parameter printk.time=1. See Documentation/admin-guide/kernel-parameters.rst
 
+#ifdef CONFIG_ARCH_BSP
+source "init/Kconfig.timestamp"
+source "init/Kconfig.faststartup"
+#endif
+
 config PRINTK_CALLER
 	bool "Show caller information on printks"
 	depends on PRINTK

@@ -1,0 +1,4 @@
+config USB_HIUSBC
+	bool "HiUSB Controller Driver"
+	help
+	  Say Y to enable HiUSB Controller Driver

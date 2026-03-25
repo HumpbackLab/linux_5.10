@@ -18,6 +18,9 @@
 #include <media/v4l2-event.h>
 #include <media/v4l2-fh.h>
 #include <media/videobuf2-v4l2.h>
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+#include "uvc_zerocopy.h"
+#endif
 
 /* --------------------------------------------------------------------------
  * UVC constants
@@ -169,6 +172,17 @@
 	{ 'H',  'E',  'V',  'C', 0x00, 0x00, 0x10, 0x00, \
 	 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
 
+#ifdef CONFIG_ARCH_BSP
+#define UVC_GUID_FORMAT_H265 \
+	{ 'H',  '2',  '6',  '5', 0x00, 0x00, 0x10, 0x00, \
+	 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+#endif
+
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+#define UVC_GUID_FORMAT_CASCADE_YUV \
+	{ 'C',  'A',  'S',  'C', 'A',  'D',  'E',  0x00, \
+	 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x72}
+#endif
 
 /* ------------------------------------------------------------------------
  * Driver specific constants.
@@ -416,6 +430,9 @@ struct uvc_buffer {
 	enum uvc_buffer_state state;
 	unsigned int error;
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_ARCH_HI3511CV100)
+	struct uvc_zerocopy_mem zerocopy_mem;
+#endif
 	void *mem;
 	unsigned int length;
 	unsigned int bytesused;

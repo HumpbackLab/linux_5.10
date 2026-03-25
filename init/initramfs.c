@@ -581,6 +581,12 @@ static inline bool kexec_free_initrd(void)
 #ifdef CONFIG_BLK_DEV_RAM
 static void __init populate_initrd_image(char *err)
 {
+#if ((defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_RAMDISK_ZERO_COPY))
+	unpack_to_rootfs(__initramfs_start, __initramfs_size);
+	devtmpfs_mount();
+	printk(KERN_INFO "rootfs image is not initramfs (%s); using ramdisk zero copy patch,\
+			no need to write the initrd into /initrd.image\n", err);
+#else
 	ssize_t written;
 	struct file *file;
 	loff_t pos = 0;
@@ -599,6 +605,7 @@ static void __init populate_initrd_image(char *err)
 		pr_err("/initrd.image: incomplete write (%zd != %ld)\n",
 		       written, initrd_end - initrd_start);
 	fput(file);
+#endif
 }
 #endif /* CONFIG_BLK_DEV_RAM */
 
@@ -621,6 +628,9 @@ static int __init populate_rootfs(void)
 	if (err) {
 #ifdef CONFIG_BLK_DEV_RAM
 		populate_initrd_image(err);
+#if ((defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_RAMDISK_ZERO_COPY))
+		return 0;
+#endif
 #else
 		printk(KERN_EMERG "Initramfs unpacking failed: %s\n", err);
 #endif

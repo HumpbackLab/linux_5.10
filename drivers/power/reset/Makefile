@@ -33,3 +33,10 @@ obj-$(CONFIG_REBOOT_MODE) += reboot-mode.o
 obj-$(CONFIG_SYSCON_REBOOT_MODE) += syscon-reboot-mode.o
 obj-$(CONFIG_POWER_RESET_SC27XX) += sc27xx-poweroff.o
 obj-$(CONFIG_NVMEM_REBOOT_MODE) += nvmem-reboot-mode.o
+ifdef CONFIG_ARCH_BSP
+ifdef CONFIG_ARCH_HI3516CV610_FAMILY
+obj-$(CONFIG_POWER_RESET_BSP) += bsp-reboot-hi3516cv610.o
+else
+obj-$(CONFIG_POWER_RESET_BSP) += bsp-reboot.o
+endif
+endif

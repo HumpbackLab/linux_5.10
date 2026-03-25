@@ -30,6 +30,9 @@ struct f_uac1_opts {
 	int				p_ssize;
 	int				req_number;
 	unsigned			bound:1;
+#ifdef CONFIG_ARCH_BSP
+	int				uac_mode;
+#endif
 
 	struct mutex			lock;
 	int				refcnt;

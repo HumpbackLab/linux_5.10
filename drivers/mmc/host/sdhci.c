@@ -32,6 +32,10 @@
 #include <linux/mmc/card.h>
 #include <linux/mmc/sdio.h>
 #include <linux/mmc/slot-gpio.h>
+#ifdef CONFIG_ARCH_BSP
+#include <linux/securec.h>
+#include "sdhci_complement.h"
+#endif
 
 #include "sdhci.h"
 
@@ -342,6 +346,11 @@ static void sdhci_init(struct sdhci_host *host, int soft)
 		host->reinit_uhs = true;
 		mmc->ops->set_ios(mmc, &mmc->ios);
 	}
+
+#ifdef CONFIG_ARCH_BSP
+	if (host->ops->init)
+		host->ops->init(host);
+#endif
 }
 
 static void sdhci_reinit(struct sdhci_host *host)
@@ -1780,6 +1789,10 @@ static void sdhci_finish_command(struct sdhci_host *host)
 		} else {
 			cmd->resp[0] = sdhci_readl(host, SDHCI_RESPONSE);
 		}
+
+#ifdef CONFIG_ARCH_BSP
+	sdhci_check_card_resp(host, cmd);
+#endif
 	}
 
 	if (cmd->mrq->cap_cmd_during_tfr && cmd == cmd->mrq->cmd)
@@ -2080,6 +2093,13 @@ void sdhci_set_power_noreg(struct sdhci_host *host, unsigned char mode,
 		sdhci_writeb(host, 0, SDHCI_POWER_CONTROL);
 		if (host->quirks2 & SDHCI_QUIRK2_CARD_ON_NEEDS_BUS_ON)
 			sdhci_runtime_pm_bus_off(host);
+#ifdef CONFIG_ARCH_BSP
+		/*
+		 * Controllers need an extra 100ms delay to ensure power off
+		 * completely
+		 */
+		msleep(100);
+#endif
 	} else {
 		/*
 		 * Spec says that we should clear the power reg before setting
@@ -2445,7 +2465,11 @@ void sdhci_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		}
 
 		/* Re-enable SD Clock */
+#ifdef CONFIG_ARCH_BSP
+		sdhci_card_clk_enable(host);
+#else
 		host->ops->set_clock(host, host->clock);
+#endif
 	} else
 		sdhci_writeb(host, ctrl, SDHCI_HOST_CONTROL);
 
@@ -2588,6 +2612,15 @@ int sdhci_start_signal_voltage_switch(struct mmc_host *mmc,
 	struct sdhci_host *host = mmc_priv(mmc);
 	u16 ctrl;
 	int ret;
+
+#ifdef CONFIG_ARCH_BSP
+	if (host->ops->signal_voltage_switch)
+#ifdef BSP_FPGA
+		host->ops->signal_voltage_switch(host, ios);
+#else
+		return host->ops->signal_voltage_switch(host, ios);
+#endif /* BSP_FPGA */
+#endif /* CONFIG_ARCH_BSP */
 
 	/*
 	 * Signal Voltage Switching is only applicable for Host Controllers
@@ -3041,6 +3074,9 @@ static const struct mmc_host_ops sdhci_ops = {
 	.execute_tuning			= sdhci_execute_tuning,
 	.card_event			= sdhci_card_event,
 	.card_busy	= sdhci_card_busy,
+#ifdef CONFIG_ARCH_BSP
+	.card_info_save = sdhci_card_info_save,
+#endif
 };
 
 /*****************************************************************************\
@@ -3162,6 +3198,12 @@ static bool sdhci_request_done(struct sdhci_host *host)
 		}
 	}
 
+#ifdef CONFIG_ARCH_BSP
+	if ((mrq->data != NULL) && (mrq->data->error != 0) &&
+		!host->is_tuning && (host->error_count < S32_MAX))
+		host->error_count++;
+#endif
+
 	host->mrqs_done[i] = NULL;
 
 	spin_unlock_irqrestore(&host->lock, flags);
@@ -3266,9 +3308,11 @@ static void sdhci_cmd_irq(struct sdhci_host *host, u32 intmask, u32 *intmask_p)
 		 */
 		if (host->pending_reset)
 			return;
+#ifndef CONFIG_ARCH_BSP
 		pr_err("%s: Got command interrupt 0x%08x even though no command operation was in progress.\n",
 		       mmc_hostname(host->mmc), (unsigned)intmask);
 		sdhci_dumpregs(host);
+#endif
 		return;
 	}
 
@@ -3396,10 +3440,11 @@ static void sdhci_data_irq(struct sdhci_host *host, u32 intmask)
 		if (host->pending_reset)
 			return;
 
+#ifndef CONFIG_ARCH_BSP
 		pr_err("%s: Got data interrupt 0x%08x even though no data operation was in progress.\n",
 		       mmc_hostname(host->mmc), (unsigned)intmask);
 		sdhci_dumpregs(host);
-
+#endif
 		return;
 	}
 
@@ -3501,6 +3546,12 @@ static irqreturn_t sdhci_irq(int irq, void *dev_id)
 
 	do {
 		DBG("IRQ status 0x%08x\n", intmask);
+
+#ifdef CONFIG_ARCH_BSP
+		if (((intmask & SDHCI_INT_ERROR) != 0) && !host->is_tuning &&
+			(host->error_count < S32_MAX))
+			host->error_count++;
+#endif
 
 		if (host->ops->irq) {
 			intmask = host->ops->irq(host, intmask);
@@ -3863,10 +3914,12 @@ void sdhci_cqe_enable(struct mmc_host *mmc)
 {
 	struct sdhci_host *host = mmc_priv(mmc);
 	unsigned long flags;
+#ifndef CONFIG_ARCH_BSP
 	u8 ctrl;
-
+#endif
 	spin_lock_irqsave(&host->lock, flags);
 
+#ifndef CONFIG_ARCH_BSP
 	ctrl = sdhci_readb(host, SDHCI_HOST_CONTROL);
 	ctrl &= ~SDHCI_CTRL_DMA_MASK;
 	/*
@@ -3884,7 +3937,7 @@ void sdhci_cqe_enable(struct mmc_host *mmc)
 
 	sdhci_writew(host, SDHCI_MAKE_BLKSZ(host->sdma_boundary, 512),
 		     SDHCI_BLOCK_SIZE);
-
+#endif
 	/* Set maximum timeout */
 	sdhci_set_timeout(host, NULL);
 
@@ -4009,7 +4062,12 @@ struct sdhci_host *sdhci_alloc_host(struct device *dev,
 	 * number of segments times 2, to allow for an alignment
 	 * descriptor for each segment, plus 1 for a nop end descriptor.
 	 */
+#if defined(CONFIG_MMC_SDHCI_NEBULA) && !defined(CONFIG_MMC_SDHCI_HISDEMMC)
+	/* 3: Add 1 descriptor for each segmets, to handle ADMA 128MB boundary limitation. */
+	host->adma_table_cnt = SDHCI_MAX_SEGS * 3 + 1;
+#else
 	host->adma_table_cnt = SDHCI_MAX_SEGS * 2 + 1;
+#endif
 	host->max_adma = 65536;
 
 	return host;
@@ -4859,6 +4917,10 @@ void sdhci_remove_host(struct sdhci_host *host, int dead)
 
 	sdhci_disable_card_detection(host);
 
+#ifdef CONFIG_ARCH_BSP
+	free_irq(host->irq, host);
+#endif
+
 	mmc_remove_host(mmc);
 
 	sdhci_led_unregister(host);
@@ -4868,7 +4930,9 @@ void sdhci_remove_host(struct sdhci_host *host, int dead)
 
 	sdhci_writel(host, 0, SDHCI_INT_ENABLE);
 	sdhci_writel(host, 0, SDHCI_SIGNAL_ENABLE);
+#ifndef CONFIG_ARCH_BSP
 	free_irq(host->irq, host);
+#endif
 
 	del_timer_sync(&host->timer);
 	del_timer_sync(&host->data_timer);

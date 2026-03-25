@@ -1,0 +1,13 @@
+config PHY_VENDOR_USB2
+	tristate "VENDOR USB2.0 PHY Driver"
+	depends on USB_HIUSBC
+    default y
+	help
+	  Enable this to support vendor hiusbc usb2.0 phy.
+
+config PHY_VENDOR_H10CC
+	tristate "VENDOR H10CC PHY Driver"
+	depends on ARCH_HI3511CV100_FAMILY && FW_LOADER
+    default y
+	help
+	  Enable this to support vendor h10cc phy

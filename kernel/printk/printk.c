@@ -2026,6 +2026,13 @@ asmlinkage int vprintk_emit(int facility, int level,
 	bool in_sched = false;
 	unsigned long flags;
 
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_BOOTSTAGE_PRINTK_MINI_OPT
+	if (likely((level >= LOGLEVEL_DEFAULT) &&
+		(system_state < SYSTEM_RUNNING)))
+	    return 0;
+#endif
+#endif
 	/* Suppress unimportant messages after panic happens */
 	if (unlikely(suppress_printk))
 		return 0;

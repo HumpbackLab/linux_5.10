@@ -17,6 +17,14 @@
 #include <linux/usb/composite.h>
 #include <linux/usb/video.h>
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_USB_F_UVC_STILL_IMAGE) && !defined(CONFIG_UVC_NO_STATUS_INT_EP)
+#include "f_uvc_still_image.h"
+#endif
+#ifdef CONFIG_ARCH_BSP
+#define UVC_STANDARD_V4L2_MODE 0
+#define UVC_PERFORMANCE_MODE   1
+#endif
+
 #define fi_to_f_uvc_opts(f)	container_of(f, struct f_uvc_opts, func_inst)
 
 struct f_uvc_opts {
@@ -24,9 +32,17 @@ struct f_uvc_opts {
 	unsigned int					streaming_interval;
 	unsigned int					streaming_maxpacket;
 	unsigned int					streaming_maxburst;
+#ifdef CONFIG_ARCH_BSP
+	unsigned int					streaming_transfer;
+	unsigned int					performance_mode;
+#endif
 
 	unsigned int					control_interface;
 	unsigned int					streaming_interface;
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_USB_F_UVC_STILL_IMAGE) && !defined(CONFIG_UVC_NO_STATUS_INT_EP)
+	unsigned int					still_capture_method;
+	unsigned int					still_maxpacket;
+#endif
 
 	/*
 	 * Control descriptors array pointers for full-/high-speed and
@@ -50,9 +66,15 @@ struct f_uvc_opts {
 	/* Default control descriptors for configfs-based gadgets. */
 	struct uvc_camera_terminal_descriptor		uvc_camera_terminal;
 	struct uvc_processing_unit_descriptor		uvc_processing;
+#ifdef CONFIG_ARCH_BSP
+	struct uvc_encoding_unit_descriptor			uvc_encoding;
+#endif
 	struct uvc_output_terminal_descriptor		uvc_output_terminal;
 	struct uvc_color_matching_descriptor		uvc_color_matching;
 
+#ifdef CONFIG_ARCH_BSP
+	struct UVC_EXTENSION_UNIT_DESCRIPTOR(1, 2) 	uvc_extension;
+#endif
 	/*
 	 * Control descriptors pointers arrays for full-/high-speed and
 	 * super-speed. The first element is a configurable control header
@@ -60,8 +82,15 @@ struct f_uvc_opts {
 	 * descriptors. Used by configfs only, must not be touched by legacy
 	 * gadgets.
 	 */
+#ifdef CONFIG_ARCH_BSP
+	struct uvc_descriptor_header			*uvc_fs_control_cls[7];
+	struct uvc_descriptor_header			*uvc_ss_control_cls[7];
+	/* UVC 1.1 does not contain EncodingUnit */
+	struct uvc_descriptor_header			*uvc_ss_control_cls_11[6];
+#else
 	struct uvc_descriptor_header			*uvc_fs_control_cls[5];
 	struct uvc_descriptor_header			*uvc_ss_control_cls[5];
+#endif
 
 	/*
 	 * Streaming descriptors for full-speed, high-speed and super-speed.

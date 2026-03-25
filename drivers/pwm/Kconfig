@@ -570,4 +570,15 @@ config PWM_ZX
 	  To compile this driver as a module, choose M here: the module
 	  will be called pwm-zx.
 
+if ARCH_BSP
+config PWM_BSP
+    tristate "Vendor PWM support"
+    help
+      Generic PWM framework driver for Vendor SoCs.
+
+      To compile this driver as a module, choose M here: the module
+      will be called pwm-bsp.
+
+endif # ARCH_BSP
+
 endif

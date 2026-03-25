@@ -944,6 +944,17 @@ comment "Platform RTC drivers"
 # <asm/mc146818rtc.h> defining CMOS_READ/CMOS_WRITE, and a
 # global rtc_lock ... it's not yet just another platform_device.
 
+if ARCH_BSP
+config RTC_DRV_BSP
+	tristate "Vendor RTC support"
+	depends on ARCH_BSP
+	help
+	  Generic RTC framework driver for Vendor SoCs.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called rtc-bsp.
+endif
+
 config RTC_DRV_CMOS
 	tristate "PC-style 'CMOS'"
 	depends on X86 || ARM || PPC || MIPS || SPARC64

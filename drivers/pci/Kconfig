@@ -257,4 +257,15 @@ source "drivers/pci/controller/Kconfig"
 source "drivers/pci/endpoint/Kconfig"
 source "drivers/pci/switch/Kconfig"
 
+menuconfig BSP_PCIE
+	bool "Vendor PCI Express support"
+	depends on PCI
+	default y if PCI
+	default n if ! PCI
+	select PCI_MSI_ARCH_FALLBACKS
+	help
+	 Vendor PCI Express support
+	 Choose this selection to support PCI Express uses.
+
+
 endif

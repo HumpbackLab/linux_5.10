@@ -1262,7 +1262,10 @@ static void purge_configs_funcs(struct gadget_info *gi)
 		cfg = container_of(c, struct config_usb_cfg, c);
 
 		list_for_each_entry_safe_reverse(f, tmp, &c->functions, list) {
-
+#ifdef CONFIG_ARCH_BSP
+			if (f->disable)
+				f->disable(f);
+#endif
 			list_move(&f->list, &cfg->func_list);
 			if (f->unbind) {
 				dev_dbg(&gi->cdev.gadget->dev,
@@ -1270,6 +1273,10 @@ static void purge_configs_funcs(struct gadget_info *gi)
 					f->name, f);
 				f->unbind(c, f);
 			}
+#ifdef CONFIG_ARCH_BSP
+			if (f->bind_deactivated)
+				usb_function_activate(f);
+#endif
 		}
 		c->next_interface_id = 0;
 		memset(c->interface, 0, sizeof(c->interface));

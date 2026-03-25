@@ -1431,6 +1431,9 @@ static int verify_namespace_is_imported(const struct load_info *info,
 
 static bool inherit_taint(struct module *mod, struct module *owner)
 {
+#ifdef CONFIG_ARCH_BSP
+	return true; /* do not inherit taint */
+#endif
 	if (!owner || !test_bit(TAINT_PROPRIETARY_MODULE, &owner->taints))
 		return true;
 

@@ -16,6 +16,14 @@ obj-$(CONFIG_PWM_CROS_EC)	+= pwm-cros-ec.o
 obj-$(CONFIG_PWM_EP93XX)	+= pwm-ep93xx.o
 obj-$(CONFIG_PWM_FSL_FTM)	+= pwm-fsl-ftm.o
 obj-$(CONFIG_PWM_HIBVT)		+= pwm-hibvt.o
+ifdef CONFIG_ARCH_BSP
+ifdef CONFIG_ARCH_HI3516CV610_FAMILY
+obj-$(CONFIG_PWM_BSP)	        += pwm-svb-bsp.o
+else ifdef CONFIG_ARCH_HI3511CV100_FAMILY
+obj-$(CONFIG_PWM_BSP)	        += pwm-svb-bsp.o
+endif
+obj-$(CONFIG_PWM_BSP)	        += pwm-bsp.o
+endif
 obj-$(CONFIG_PWM_IMG)		+= pwm-img.o
 obj-$(CONFIG_PWM_IMX1)		+= pwm-imx1.o
 obj-$(CONFIG_PWM_IMX27)		+= pwm-imx27.o

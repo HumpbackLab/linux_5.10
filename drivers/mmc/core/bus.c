@@ -157,6 +157,10 @@ static void mmc_bus_shutdown(struct device *dev)
 	struct mmc_host *host = card->host;
 	int ret;
 
+#ifdef CONFIG_ARCH_BSP
+	if ((host->caps & MMC_CAP_NEEDS_POLL) != 0)
+		__mmc_stop_host(host);
+#endif
 	if (dev->driver && drv->shutdown)
 		drv->shutdown(card);
 

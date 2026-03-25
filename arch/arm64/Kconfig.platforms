@@ -141,6 +141,46 @@ config ARCH_KEEMBAY
 	help
 	  This enables support for Intel Movidius SoC code-named Keem Bay.
 
+config ARCH_BSP
+	bool "Vendor SoC Family"
+	help
+	  This enables support for Vendor ARMv8 SoC family
+	  
+if ARCH_BSP
+
+config ARCH_HI3519DV500
+	bool "Vendor hi3519dv500 platform"
+	select ARCH_HI3519DV500_FAMILY
+	help
+	  Support for Vendor HI3519DV500 platform
+
+config ARCH_HI3516DV500
+	bool "Vendor hi3516dv500 platform"
+	select ARCH_HI3519DV500_FAMILY
+	help
+	  Support for Vendor HI3516DV500 platform
+
+config ARCH_HI3519DV500_FAMILY
+	bool "Vendor hi3519dv500 family"
+	help
+	  Support for Vendor HI3519DV500 Soc family
+
+config VENDOR_RAMDISK_ZERO_COPY
+	bool "Vendor ramdisk zero copy"
+	default n
+	depends on ROMFS_FS && BLK_DEV_INITRD && BLK_DEV_RAM
+	help
+	  Select this to reduce copy ramdisk times in DDR
+ 
+config VENDOR_TIMER_TRIGGER_RCU
+	bool "Fast trigger rcu"
+	default n
+	help
+	  Select this to reduce boot time when RCU takes a lot time.  If 
+	  CONFIG_HIGH_RES_TIMERS is enabled, the RCU time consumption can 
+	  be reduced to almost 0, but be careful to open CONFIG_HIGH_RES_TIMERS!
+endif # ARCH_BSP
+
 config ARCH_MEDIATEK
 	bool "MediaTek SoC Family"
 	select ARM_GIC

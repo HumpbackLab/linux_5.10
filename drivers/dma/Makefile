@@ -82,7 +82,9 @@ obj-$(CONFIG_XGENE_DMA) += xgene-dma.o
 obj-$(CONFIG_ZX_DMA) += zx_dma.o
 obj-$(CONFIG_ST_FDMA) += st_fdma.o
 obj-$(CONFIG_FSL_DPAA2_QDMA) += fsl-dpaa2-qdma/
-
+ifdef CONFIG_ARCH_BSP
+obj-$(CONFIG_EDMACV310) += edmacv310.o
+endif
 obj-y += mediatek/
 obj-y += qcom/
 obj-y += ti/

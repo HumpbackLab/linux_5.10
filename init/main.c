@@ -108,6 +108,8 @@
 
 #include <kunit/test.h>
 
+#include "vendor/faststartup.h"
+
 static int kernel_init(void *);
 
 extern void init_IRQ(void);
@@ -962,6 +964,9 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	 */
 	random_init(command_line);
 	boot_init_stack_canary();
+#if ((defined CONFIG_ARCH_BSP) && (defined CONFIG_CMD_TIMESTAMP))
+	boot_timestamp_print();
+#endif
 
 	perf_event_init();
 	profile_init();
@@ -1292,6 +1297,9 @@ static void __init do_initcalls(void)
 	}
 
 	kfree(command_line);
+#if ((defined CONFIG_ARCH_BSP) && (defined CONFIG_STARTUP_PARALLEL_OPT))
+	do_annotated_initcalls();
+#endif
 }
 
 /*
@@ -1325,7 +1333,7 @@ static int run_init_process(const char *init_filename)
 	const char *const *p;
 
 	argv_init[0] = init_filename;
-	pr_info("Run %s as init process\n", init_filename);
+	printk_deferred("Run %s as init process\n", init_filename);
 	pr_debug("  with arguments:\n");
 	for (p = argv_init; *p; p++)
 		pr_debug("    %s\n", *p);
@@ -1372,6 +1380,10 @@ static void mark_readonly(void)
 		 * flushed so that we don't hit false positives looking for
 		 * insecure pages which are W+X.
 		 */
+
+#if ((defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_TIMER_TRIGGER_RCU))
+		do_fast_rcu();
+#endif
 		rcu_barrier();
 		mark_rodata_ro();
 		rodata_test();

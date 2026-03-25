@@ -23,6 +23,9 @@
 #include <linux/slab.h>
 #include <linux/backing-dev.h>
 
+#if (defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_RAMDISK_ZERO_COPY)
+#include <linux/securec.h>
+#endif
 #include <linux/uaccess.h>
 
 #define PAGE_SECTORS_SHIFT	(PAGE_SHIFT - SECTOR_SHIFT)
@@ -190,6 +193,19 @@ static int copy_to_brd_setup(struct brd_device *brd, sector_t sector, size_t n)
 static void copy_to_brd(struct brd_device *brd, const void *src,
 			sector_t sector, size_t n)
 {
+#if (defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_RAMDISK_ZERO_COPY)
+	if (initrd_start == 0) {
+		pr_err("initrd_start is zero ! %s, %d\n", __func__, __LINE__);
+		return;
+	}
+	void *dst = (void *)(initrd_start + (sector << SECTOR_SHIFT));
+	int ret;
+
+	ret = memcpy_s(dst, n, src, n);
+	if (ret) {
+		pr_err("memcpy_s failed : %d in %s, %d\n", ret, __func__, __LINE__);
+	};
+#else
 	struct page *page;
 	void *dst;
 	unsigned int offset = (sector & (PAGE_SECTORS-1)) << SECTOR_SHIFT;
@@ -214,6 +230,7 @@ static void copy_to_brd(struct brd_device *brd, const void *src,
 		memcpy(dst, src, copy);
 		kunmap_atomic(dst);
 	}
+#endif
 }
 
 /*
@@ -222,6 +239,19 @@ static void copy_to_brd(struct brd_device *brd, const void *src,
 static void copy_from_brd(void *dst, struct brd_device *brd,
 			sector_t sector, size_t n)
 {
+#if (defined CONFIG_ARCH_BSP) && (defined CONFIG_VENDOR_RAMDISK_ZERO_COPY)
+	if (initrd_start == 0) {
+		pr_err("initrd_start is zero ! %s, %d\n", __func__, __LINE__);
+		return;
+	}
+	void *src = (void *)(initrd_start + (sector << SECTOR_SHIFT));
+	int ret;
+
+	ret = memcpy_s(dst, n, src, n);
+	if (ret) {
+		pr_err("memcpy_s failed : %d in %s, %d\n", ret, __func__, __LINE__);
+	}
+#else
 	struct page *page;
 	void *src;
 	unsigned int offset = (sector & (PAGE_SECTORS-1)) << SECTOR_SHIFT;
@@ -248,6 +278,7 @@ static void copy_from_brd(void *dst, struct brd_device *brd,
 		} else
 			memset(dst, 0, copy);
 	}
+#endif
 }
 
 /*

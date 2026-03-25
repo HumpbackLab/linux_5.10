@@ -30,3 +30,10 @@ subdir-y += ti
 subdir-y += toshiba
 subdir-y += xilinx
 subdir-y += zte
+ifdef CONFIG_ARCH_BSP
+subdir-y += vendor
+
+dtbs: $(addprefix $(obj)/, $(DTB_LIST))
+
+clean-files := dts/*.dtb *.dtb
+endif

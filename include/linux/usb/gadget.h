@@ -122,6 +122,9 @@ struct usb_request {
 
 	int			status;
 	unsigned		actual;
+#if defined(CONFIG_ARCH_BSP)
+	unsigned	uvc_performance_mode;
+#endif
 };
 
 /*-------------------------------------------------------------------------*/
@@ -433,6 +436,14 @@ struct usb_gadget {
 	unsigned			deactivated:1;
 	unsigned			connected:1;
 	unsigned			lpm_capable:1;
+#if defined(CONFIG_ARCH_BSP)
+	/* Currently, most standard reqs (such as clear endpoint halt) just handles
+	 * by controller driver, and other driver (gadget/function) can not catch.
+	 * Under some kind of scene (bulk mode uvc), the function driver should capture
+	 * the reqs to do something (stream off).
+	 */
+	unsigned			notify_standard_req_to_function:1;
+#endif
 	int				irq;
 };
 #define work_to_gadget(w)	(container_of((w), struct usb_gadget, work))

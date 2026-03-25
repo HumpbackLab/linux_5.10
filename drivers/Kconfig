@@ -202,7 +202,11 @@ source "drivers/ras/Kconfig"
 
 source "drivers/thunderbolt/Kconfig"
 
-source "drivers/android/Kconfig"
+if ARCH_BSP
+
+#source "drivers/android/Kconfig"
+
+endif # ARCH_BSP
 
 source "drivers/gpu/trace/Kconfig"
 
@@ -235,4 +239,15 @@ source "drivers/interconnect/Kconfig"
 source "drivers/counter/Kconfig"
 
 source "drivers/most/Kconfig"
+
+if ARCH_BSP
+
+source "drivers/edmac/Kconfig"
+
+source "drivers/vendor/Kconfig"
+
+source "drivers/vdmav100/Kconfig"
+
+endif # ARCH_BSP
+
 endmenu

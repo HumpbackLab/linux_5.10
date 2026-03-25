@@ -414,9 +414,24 @@ HOST_LFS_CFLAGS := $(shell getconf LFS_CFLAGS 2>/dev/null)
 HOST_LFS_LDFLAGS := $(shell getconf LFS_LDFLAGS 2>/dev/null)
 HOST_LFS_LIBS := $(shell getconf LFS_LIBS 2>/dev/null)
 
+ifdef CONFIG_ARCH_BSP
+HOST_TARGET_TRIPLE :=
+HOSTCFLAGS =
+HOSTCXXFLAGS =
+HOSTLDFLAGS =
+endif
+
 ifneq ($(LLVM),)
 HOSTCC	= clang
 HOSTCXX	= clang++
+
+ifdef CONFIG_ARCH_BSP
+HOST_TARGET_TRIPLE := $(shell gcc -dumpmachine 2>/dev/null)
+HOSTCFLAGS = --target=$(HOST_TARGET_TRIPLE)
+HOSTCXXFLAGS = --target=$(HOST_TARGET_TRIPLE)
+HOSTLDFLAGS = --target=$(HOST_TARGET_TRIPLE) -rtlib=platform -unwindlib=platform
+endif
+
 else
 HOSTCC	= gcc
 HOSTCXX	= g++
@@ -660,6 +675,9 @@ endif
 ifeq ($(KBUILD_EXTMOD),)
 # Objects we will link into vmlinux / subdirs we need to visit
 core-y		:= init/ usr/
+ifdef CONFIG_ARCH_BSP
+sec-y		:= lib/securec/src/
+endif
 drivers-y	:= drivers/ sound/
 drivers-$(CONFIG_SAMPLES) += samples/
 drivers-y	+= net/ virt/
@@ -1143,6 +1161,15 @@ export MODULES_NSDEPS := $(extmod-prefix)modules.nsdeps
 ifeq ($(KBUILD_EXTMOD),)
 core-y		+= kernel/ certs/ mm/ fs/ ipc/ security/ crypto/ block/ io_uring/
 
+ifdef CONFIG_ARCH_BSP
+vmlinux-dirs	:= $(patsubst %/,%,$(filter %/, \
+		     $(sec-y) $(sec-m) $(core-y) $(core-m) $(drivers-y) $(drivers-m) \
+		     $(libs-y) $(libs-m)))
+
+vmlinux-alldirs	:= $(sort $(vmlinux-dirs) Documentation \
+		     $(patsubst %/,%,$(filter %/, $(sec-) $(core-) \
+			$(drivers-) $(libs-))))
+else
 vmlinux-dirs	:= $(patsubst %/,%,$(filter %/, \
 		     $(core-y) $(core-m) $(drivers-y) $(drivers-m) \
 		     $(libs-y) $(libs-m)))
@@ -1150,6 +1177,7 @@ vmlinux-dirs	:= $(patsubst %/,%,$(filter %/, \
 vmlinux-alldirs	:= $(sort $(vmlinux-dirs) Documentation \
 		     $(patsubst %/,%,$(filter %/, $(core-) \
 			$(drivers-) $(libs-))))
+endif
 
 build-dirs	:= $(vmlinux-dirs)
 clean-dirs	:= $(vmlinux-alldirs)
@@ -1157,7 +1185,11 @@ clean-dirs	:= $(vmlinux-alldirs)
 subdir-modorder := $(addsuffix /modules.order, $(build-dirs))
 
 # Externally visible symbols (used by link-vmlinux.sh)
+ifdef CONFIG_ARCH_BSP
+KBUILD_VMLINUX_OBJS := $(head-y) $(patsubst %/,%/built-in.a, $(sec-y) $(core-y))
+else
 KBUILD_VMLINUX_OBJS := $(head-y) $(patsubst %/,%/built-in.a, $(core-y))
+endif
 KBUILD_VMLINUX_OBJS += $(addsuffix built-in.a, $(filter %/, $(libs-y)))
 ifdef CONFIG_MODULES
 KBUILD_VMLINUX_OBJS += $(patsubst %/, %/lib.a, $(filter %/, $(libs-y)))
@@ -1205,6 +1237,10 @@ cmd_link-vmlinux =                                                 \
 
 vmlinux: scripts/link-vmlinux.sh autoksyms_recursive $(vmlinux-deps) FORCE
 	+$(call if_changed,link-vmlinux)
+ifdef CONFIG_ARCH_BSP
+	$(Q)$(MAKE) $(build)=scripts scripts/module.lds
+	@cp vmlinux.symvers Module.symvers
+endif
 
 targets := vmlinux
 

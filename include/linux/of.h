@@ -150,7 +150,11 @@ extern raw_spinlock_t devtree_lock;
 #define OF_BAD_ADDR	((u64)-1)
 
 #ifdef CONFIG_OF
+#if !defined(CONFIG_ARCH_BSP) || !defined(CONFIG_SYSFS_MINI_OPT)
 void of_core_init(void);
+#else
+static inline void of_core_init(void) { }
+#endif
 
 static inline bool is_of_node(const struct fwnode_handle *fwnode)
 {

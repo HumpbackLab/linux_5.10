@@ -8,6 +8,9 @@
  */
 
 #include <linux/err.h>
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_MMC_BSP_SD_SPEED_MODE_DOWNSHIFT)
+#include <linux/module.h>
+#endif
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/stat.h>
@@ -26,6 +29,13 @@
 #include "sd.h"
 #include "sd_ops.h"
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_MMC_BSP_SD_SPEED_MODE_DOWNSHIFT)
+static int speed_mode_limit = 0;
+module_param(speed_mode_limit, int, 0644);
+
+static int bus_width_limit = 0;
+module_param(bus_width_limit, int, 0644);
+#endif
 static const unsigned int tran_exp[] = {
 	10000,		100000,		1000000,	10000000,
 	0,		0,		0,		0
@@ -1326,10 +1336,152 @@ static const struct mmc_bus_ops mmc_sd_ops = {
 	.hw_reset = mmc_sd_hw_reset,
 };
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_MMC_BSP_SD_SPEED_MODE_DOWNSHIFT)
+static void mmc_sd_caps_restore(struct mmc_host *host)
+{
+	u32 mask = MMC_CAP_UHS_DDR50 | MMC_CAP_UHS_SDR104 |
+		   MMC_CAP_UHS_SDR50 | MMC_CAP_UHS_SDR25 |
+		   MMC_CAP_UHS_SDR12 | MMC_CAP_SD_HIGHSPEED | MMC_CAP_4_BIT_DATA;
+
+	/* Save speed mode caps only once */
+	if (host->caps_saved == 0) {
+		host->caps_saved = host->caps & mask;
+		pr_debug("SD host caps saved.\n");
+		return;
+	}
+
+	host->caps |= host->caps_saved;
+	pr_debug("SD host caps restored.\n");
+}
+
+static int mmc_sd_speed_mode_caps_downshift(struct mmc_host *host)
+{
+	if ((host->caps & MMC_CAP_UHS_DDR50) != 0) {
+		host->caps &= ~MMC_CAP_UHS_DDR50;
+		pr_debug("%s: SD host %s capability disabled.\n", __func__, "DDR50");
+		return 0;
+	}
+
+	if ((host->caps & MMC_CAP_UHS_SDR104) != 0) {
+		host->caps &= ~MMC_CAP_UHS_SDR104;
+		pr_debug("%s: SD host %s capability disabled.\n", __func__, "SDR104");
+		return 0;
+	}
+
+	if ((host->caps & MMC_CAP_UHS_SDR50) != 0) {
+		host->caps &= ~MMC_CAP_UHS_SDR50;
+		pr_debug("%s: SD host %s capability disabled.\n", __func__, "SDR50");
+		return 0;
+	}
+
+	if ((host->caps & MMC_CAP_UHS_SDR25) != 0) {
+		host->caps &= ~MMC_CAP_UHS_SDR25;
+		pr_debug("%s: SD host %s capability disabled.\n", __func__, "SDR25");
+		return 0;
+	}
+
+	if ((host->caps & MMC_CAP_UHS_SDR12) != 0) {
+		host->caps &= ~MMC_CAP_UHS_SDR12;
+		pr_debug("%s: SD host %s capability disabled.\n", __func__, "SDR12");
+		return 0;
+	}
+
+	if ((host->caps & MMC_CAP_SD_HIGHSPEED) != 0) {
+		host->caps &= ~MMC_CAP_SD_HIGHSPEED;
+		pr_debug("%s: SD host %s capability disabled.\n", __func__, "HIGHSPEED");
+		return 0;
+	}
+
+	return -1;
+}
+
+static int mmc_sd_insert_error_from_module_param(struct mmc_host *host)
+{
+	switch (speed_mode_limit) {
+	case 0:
+		break;
+	case 1:
+		if ((host->caps & MMC_CAP_SD_HIGHSPEED) != 0)
+			return -1;
+		/* fall-through */
+	case 2:
+		if ((host->caps & MMC_CAP_UHS_SDR12) != 0)
+			return -1;
+		/* fall-through */
+	case 3:
+		if ((host->caps & MMC_CAP_UHS_SDR25) != 0)
+			return -1;
+		/* fall-through */
+	case 4:
+		if ((host->caps & MMC_CAP_UHS_SDR50) != 0)
+			return -1;
+		/* fall-through */
+	case 5:
+		if ((host->caps & MMC_CAP_UHS_SDR104) != 0)
+			return -1;
+		/* fall-through */
+	case 6:
+		if ((host->caps & MMC_CAP_UHS_DDR50) != 0)
+			return -1;
+	}
+
+	if (bus_width_limit != 0) {
+		if (host->caps & MMC_CAP_4_BIT_DATA)
+			return -1;
+	}
+
+	return 0;
+}
+
+static int _mmc_attach_sd(struct mmc_host *host);
+
+int mmc_attach_sd(struct mmc_host *host)
+{
+	int err;
+
+	mmc_sd_caps_restore(host);
+
+	for (;;) {
+		host->card_attach_err = 0;
+		err = _mmc_attach_sd(host);
+		if (err == 0)
+			return 0;
+		/* not downshifting for rescan polling */
+		if (host->card_attach_err == -ETIMEDOUT)
+			return -ETIMEDOUT;
+
+		if (mmc_sd_speed_mode_caps_downshift(host) == 0) {
+			mmc_power_off(host);
+			mmc_power_up(host, host->ocr_avail);
+			/* try a lower speed mode */
+			continue;
+		}
+
+		if (((host->caps_saved & MMC_CAP_4_BIT_DATA) != 0) &&
+		    ((host->caps & MMC_CAP_4_BIT_DATA) != 0)) {
+			/* restore speed mode caps but bus width */
+			mmc_sd_caps_restore(host);
+			host->caps &= ~MMC_CAP_4_BIT_DATA;
+
+			mmc_power_off(host);
+			mmc_power_up(host, host->ocr_avail);
+			/* try 1 bit bus width */
+			continue;
+		}
+
+		return err;
+	}
+
+	return 0;
+}
+
+static int _mmc_attach_sd(struct mmc_host *host)
+#else
 /*
  * Starting point for SD card init.
  */
 int mmc_attach_sd(struct mmc_host *host)
+#endif /* CONFIG_ARCH_BSP && CONFIG_MMC_BSP_SD_SPEED_MODE_DOWNSHIFT */
 {
 	int err;
 	u32 ocr, rocr;
@@ -1337,10 +1489,20 @@ int mmc_attach_sd(struct mmc_host *host)
 	WARN_ON(!host->claimed);
 
 	err = mmc_send_app_op_cond(host, 0, &ocr);
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_MMC_BSP_SD_SPEED_MODE_DOWNSHIFT)
+	if (err != 0) {
+		host->card_attach_err = err;
+		return err;
+	}
+
+	if (host->bus_ops == NULL)
+		mmc_attach_bus(host, &mmc_sd_ops);
+#else
 	if (err)
 		return err;
 
 	mmc_attach_bus(host, &mmc_sd_ops);
+#endif /* CONFIG_ARCH_BSP && CONFIG_MMC_BSP_SD_SPEED_MODE_DOWNSHIFT */
 	if (host->ocr_avail_sd)
 		host->ocr_avail = host->ocr_avail_sd;
 
@@ -1382,6 +1544,13 @@ int mmc_attach_sd(struct mmc_host *host)
 	err = mmc_add_card(host->card);
 	if (err)
 		goto remove_card;
+
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_MMC_BSP_SD_SPEED_MODE_DOWNSHIFT)
+	if (mmc_sd_insert_error_from_module_param(host) != 0) {
+		err = -EAGAIN;
+		goto remove_card;
+	}
+#endif
 
 	mmc_claim_host(host);
 	return 0;

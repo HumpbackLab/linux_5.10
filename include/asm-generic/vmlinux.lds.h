@@ -944,6 +944,13 @@
 		INIT_CALLS_LEVEL(7)					\
 		__initcall_end = .;
 
+#if ((defined CONFIG_ARCH_BSP) && (defined CONFIG_STARTUP_PARALLEL_OPT))
+#define ANNOTATED_INITCALLS						\
+		. = ALIGN(32);						\
+		__annotated_initcall_start = .;		\
+		KEEP(*(.annotated_initcall.init))				\
+		__annotated_initcall_end = .;
+#endif
 #define CON_INITCALL							\
 		__con_initcall_start = .;				\
 		KEEP(*(.con_initcall.init))				\
@@ -1150,6 +1157,17 @@
 		_einittext = .;						\
 	}
 
+#if defined(CONFIG_ARCH_BSP) && defined(CONFIG_STARTUP_PARALLEL_OPT)
+#define INIT_DATA_SECTION(initsetup_align)				\
+	.init.data : AT(ADDR(.init.data) - LOAD_OFFSET) {		\
+		INIT_DATA						\
+		INIT_SETUP(initsetup_align)				\
+		INIT_CALLS						\
+		ANNOTATED_INITCALLS					\
+		CON_INITCALL						\
+		INIT_RAM_FS						\
+	}
+#else
 #define INIT_DATA_SECTION(initsetup_align)				\
 	.init.data : AT(ADDR(.init.data) - LOAD_OFFSET) {		\
 		INIT_DATA						\
@@ -1158,6 +1176,7 @@
 		CON_INITCALL						\
 		INIT_RAM_FS						\
 	}
+#endif
 
 #define BSS_SECTION(sbss_align, bss_align, stop_align)			\
 	. = ALIGN(sbss_align);						\

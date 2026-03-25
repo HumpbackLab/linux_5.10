@@ -992,6 +992,20 @@ struct arch_timer_kvm_info *arch_timer_get_kvm_info(void)
 	return &arch_timer_kvm_info;
 }
 
+#if (defined CONFIG_ARCH_BSP) && (defined CONFIG_CMD_TIMESTAMP)
+static u64 arch_timer_read(void)
+{
+	static u64 epoch = 0;
+	if (epoch == 0) {
+		epoch = arch_timer_read_counter();
+		pr_debug("arch_timer_read timestamp add an offset: %lld here!\n", epoch);
+		return epoch;
+	} else {
+		return arch_timer_read_counter() + epoch;
+	}
+}
+#endif
+
 static void __init arch_counter_register(unsigned type)
 {
 	u64 start_count;
@@ -1029,7 +1043,11 @@ static void __init arch_counter_register(unsigned type)
 			 &cyclecounter, start_count);
 
 	/* 56 bits minimum, so we assume worst case rollover */
+#if (defined CONFIG_ARCH_BSP) && (defined CONFIG_CMD_TIMESTAMP)
+	sched_clock_register(arch_timer_read, 56, arch_timer_rate);
+#else
 	sched_clock_register(arch_timer_read_counter, 56, arch_timer_rate);
+#endif
 }
 
 static void arch_timer_stop(struct clock_event_device *clk)

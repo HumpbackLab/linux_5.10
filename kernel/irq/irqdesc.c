@@ -137,6 +137,11 @@ static DECLARE_BITMAP(allocated_irqs, IRQ_BITMAP_BITS);
 
 static void irq_kobj_release(struct kobject *kobj);
 
+#ifdef CONFIG_ARCH_BSP
+#ifdef CONFIG_SYSFS_MINI_OPT
+#undef CONFIG_SYSFS
+#endif
+#endif
 #ifdef CONFIG_SYSFS
 static struct kobject *irq_kobj_base;
 

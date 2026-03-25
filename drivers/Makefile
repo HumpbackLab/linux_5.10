@@ -189,3 +189,8 @@ obj-$(CONFIG_GNSS)		+= gnss/
 obj-$(CONFIG_INTERCONNECT)	+= interconnect/
 obj-$(CONFIG_COUNTER)		+= counter/
 obj-$(CONFIG_MOST)		+= most/
+ifdef CONFIG_ARCH_BSP
+obj-$(CONFIG_EDMAC)		+= edmac/
+obj-$(CONFIG_ARCH_BSP)	+= vendor/
+obj-$(CONFIG_VDMA_V100) += vdmav100/
+endif
