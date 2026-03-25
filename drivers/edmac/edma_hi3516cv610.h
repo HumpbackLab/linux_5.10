@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017-2018 Shenshu Technologies Co., Ltd.
+ * Copyright (c) 2026 Hisilicon (Shanghai) Technologies Co., Ltd.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by

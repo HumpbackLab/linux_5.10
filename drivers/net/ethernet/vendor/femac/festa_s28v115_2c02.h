@@ -1,6 +1,6 @@
 /*
  *
- * Copyright (c) 2012-2021 Shenshu Technologies Co., Ltd.
+ * Copyright (c) 2026 Hisilicon (Shanghai) Technologies Co., Ltd.
  *
  * This software is licensed under the terms of the GNU General Public
  * License version 2, as published by the Free Software Foundation, and
