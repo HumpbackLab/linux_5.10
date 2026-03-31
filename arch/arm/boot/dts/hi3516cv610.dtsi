@@ -631,10 +631,9 @@
 			compatible = "vendor,vi";
 			reg = <0x17400000 0x100000>,
 				<0x17800000 0x40000>;
-			reg-names = "vi_cap0", "vi_proc0";
-			interrupts = <0 65 4>, <0 66 4>, <0 67 4>;
-			interrupt-names = "vi_cap0", "vi_cap1",  "vi_proc0";
-			status = "disabled";
+				reg-names = "vi_cap0", "vi_proc0";
+				interrupts = <0 65 4>, <0 66 4>, <0 67 4>;
+				interrupt-names = "vi_cap0", "vi_cap1",  "vi_proc0";
 		};
 
 		mipi_rx: mipi_rx@0x173c0000 {
@@ -651,7 +650,6 @@
 			reg-names = "vpss0";
 			interrupts = <0 71 4>;
 			interrupt-names = "vpss0";
-			status = "disabled";
 		};
 
 		vgs: vgs@0x17240000 {
@@ -668,7 +666,6 @@
 			reg-names = "vedu0","jpge";
 			interrupts = <0 69 4>, <0 70 4>;
 			interrupt-names = "vedu0", "jpge";
-			status = "disabled";
 		};
 
 		aiao: aiao@17c00000 {
@@ -736,12 +733,5 @@
 	user {
 		compatible = "vendor,user";
 	};
-
-	irq: irq@120f0000 {
-		compatible = "vendor,ot_irq";
-		reg = <0x120f0000 0x1000>;
-		reg-names = "irq_ctrl";
-		interrupts = <0 65 4>, <0 66 4>, <0 67 4>, <0 69 4>, <0 70 4>, <0 71 4>;
-		interrupt-names = "vi_cap0", "vi_cap1", "vi_proc0", "vedu0", "jpge", "vpss0";
-	};
 };
+
