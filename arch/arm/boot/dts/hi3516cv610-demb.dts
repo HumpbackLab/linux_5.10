@@ -27,8 +27,12 @@
 		device_type = "memory";
 		reg = <0x40000000 0xC0000000>;
 	};
-};
+ };
+#ifdef CONFIG_DTSI_TYPE_OPEN
+#include "hi3516cv610-open.dtsi"
+#else
 #include "hi3516cv610.dtsi"
+#endif
 #include "hi3516cv610_family_usb.dtsi"
 &uart0 {
 	status = "okay";

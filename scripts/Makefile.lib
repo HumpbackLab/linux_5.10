@@ -219,7 +219,8 @@ endif
 
 dtc_cpp_flags  = -Wp,-MMD,$(depfile).pre.tmp -nostdinc                    \
 		 $(addprefix -I,$(DTC_INCLUDE))                          \
-		 -undef -D__DTS__
+		 -undef -D__DTS__ \
+		 -D$(if $(DTSI_TYPE),CONFIG_DTSI_TYPE_$(DTSI_TYPE),CONFIG_DTSI_TYPE_STD)
 
 # Useful for describing the dependency of composite objects
 # Usage:
