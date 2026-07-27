@@ -145,6 +145,24 @@ int devtmpfs_create_node(struct device *dev)
 
 	return devtmpfs_submit_req(&req, tmp);
 }
+
+int devtmpfs_delete_node(struct device *dev)
+{
+	const char *tmp = NULL;
+	struct req req;
+
+	if (!thread)
+		return 0;
+
+	req.name = device_get_devnode(dev, NULL, NULL, NULL, &tmp);
+	if (!req.name)
+		return -ENOMEM;
+
+	req.mode = 0;
+	req.dev = dev;
+
+	return devtmpfs_submit_req(&req, tmp);
+}
 #else
 int devtmpfs_create_node(struct device *dev)
 {
@@ -168,25 +186,30 @@ int devtmpfs_create_node(struct device *dev)
 	req->dev = dev;
 	return devtmpfs_submit_req(req, tmp);
 }
-#endif
 
 int devtmpfs_delete_node(struct device *dev)
 {
 	const char *tmp = NULL;
-	struct req req;
+	struct req *req;
 
 	if (!thread)
 		return 0;
 
-	req.name = device_get_devnode(dev, NULL, NULL, NULL, &tmp);
-	if (!req.name)
+	req = kmalloc(sizeof(*req), GFP_KERNEL);
+	if (req == NULL)
 		return -ENOMEM;
 
-	req.mode = 0;
-	req.dev = dev;
+	req->name = device_get_devnode(dev, NULL, NULL, NULL, &tmp);
+	if (!req->name) {
+		kfree(req);
+		return -ENOMEM;
+	}
+	req->mode = 0;
+	req->dev = dev;
 
-	return devtmpfs_submit_req(&req, tmp);
+	return devtmpfs_submit_req(req, tmp);
 }
+#endif
 
 static int dev_mkdir(const char *name, umode_t mode)
 {
