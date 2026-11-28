@@ -16,6 +16,7 @@
 #include <linux/mutex.h>
 #include <linux/spi/spi.h>
 #include <linux/iio/buffer.h>
+#include <linux/iio/events.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/kfifo_buf.h>
 #include <linux/iio/sysfs.h>
@@ -60,6 +61,7 @@ struct sc7u22 {
 	u32 rate_hz;
 	s64 period_ns;
 	struct gpio_desc *fsin_gpio;
+	int fsin_capture_irq;
 	struct hrtimer fsin_timer;
 	raw_spinlock_t fsin_lock;
 	bool buffered, fsin_enabled, fsin_high;
@@ -436,6 +438,73 @@ static ssize_t diagnostics_show(struct device *dev, struct device_attribute *att
 		atomic64_read(&st->late_reads), atomic64_read(&st->buffer_drops),
 		atomic64_read(&st->gaps), atomic64_read(&st->max_latency_ns), atomic64_read(&st->max_read_ns));
 }
+/* In continuous stereo mode, the left sensor drives the shared FSIN net.
+ * Capture the edge in the same clock domain as the IMU DRDY interrupt. */
+static irqreturn_t sc_fsin_capture(int irq, void *private)
+{
+	s64 now = ktime_get_ns();
+	struct iio_dev *indio = private;
+
+	iio_push_event(indio, IIO_UNMOD_EVENT_CODE(IIO_COUNT, 0, IIO_EV_TYPE_CHANGE,
+						    IIO_EV_DIR_RISING), now);
+	return IRQ_HANDLED;
+}
+
+static int sc_fsin_read_event(struct iio_dev *indio, const struct iio_chan_spec *chan,
+			     enum iio_event_type type, enum iio_event_direction dir)
+{
+	struct sc7u22 *st = iio_priv(indio);
+
+	return READ_ONCE(st->fsin_capture_irq) > 0;
+}
+
+/* Called with control_lock held, or after unregistering the IIO device. */
+static void sc_fsin_stop_capture(struct iio_dev *indio)
+{
+	struct sc7u22 *st = iio_priv(indio);
+
+	if (st->fsin_capture_irq > 0) {
+		free_irq(st->fsin_capture_irq, indio);
+		WRITE_ONCE(st->fsin_capture_irq, 0);
+	}
+	/* Remain high-impedance until output mode is explicitly requested. */
+}
+
+static int sc_fsin_write_event(struct iio_dev *indio, const struct iio_chan_spec *chan,
+			      enum iio_event_type type, enum iio_event_direction dir, int enable)
+{
+	struct sc7u22 *st = iio_priv(indio);
+	int ret = 0, irq;
+
+	if (!st->fsin_gpio)
+		return -ENODEV;
+	mutex_lock(&st->control_lock);
+	if (!enable) {
+		sc_fsin_stop_capture(indio);
+		goto out;
+	}
+	if (st->fsin_capture_irq)
+		goto out;
+	if (st->fsin_enabled) {
+		ret = -EBUSY;
+		goto out;
+	}
+	ret = gpiod_direction_input(st->fsin_gpio);
+	if (ret)
+		goto out;
+	irq = gpiod_to_irq(st->fsin_gpio);
+	if (irq <= 0) {
+		ret = irq ?: -EINVAL;
+		goto out;
+	}
+	ret = request_irq(irq, sc_fsin_capture, IRQF_TRIGGER_RISING, "ov9281-fsin", indio);
+	if (!ret)
+		WRITE_ONCE(st->fsin_capture_irq, irq);
+out:
+	mutex_unlock(&st->control_lock);
+	return ret;
+}
+
 static ssize_t fsin_enable_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct sc7u22 *st = iio_priv(dev_to_iio_dev(dev));
@@ -456,6 +525,13 @@ static ssize_t fsin_enable_store(struct device *dev, struct device_attribute *at
 		return -ENODEV;
 	mutex_lock(&st->control_lock);
 	if (enable && !st->fsin_enabled) {
+		if (st->fsin_capture_irq) {
+			ret = -EBUSY;
+			goto unlock;
+		}
+		ret = gpiod_direction_output(st->fsin_gpio, 0);
+		if (ret)
+			goto unlock;
 		/* Start/read the IMU first; do not trigger on held startup data. */
 		ret = sc_run(st);
 		if (!ret) {
@@ -471,11 +547,12 @@ static ssize_t fsin_enable_store(struct device *dev, struct device_attribute *at
 			st->fsin_enabled = true;
 			raw_spin_unlock_irqrestore(&st->fsin_lock, flags);
 		}
-	} else if (!enable) {
+	} else if (!enable && st->fsin_enabled) {
 		sc_fsin_disarm(st);
 		if (!st->buffered)
 			sc_halt(st);
 	}
+unlock:
 	mutex_unlock(&st->control_lock);
 	return ret ?: count;
 }
@@ -545,21 +622,31 @@ static struct attribute *sc_attrs[] = {
 static const struct attribute_group sc_group = { .attrs = sc_attrs };
 static const struct iio_info sc_info = {
 	.read_raw = sc_read_raw, .write_raw = sc_write_raw, .attrs = &sc_group,
+	.read_event_config = sc_fsin_read_event, .write_event_config = sc_fsin_write_event,
 };
 #define SC_CHAN(type_, axis_, index_) { .type = type_, .modified = 1, \
 	.channel2 = IIO_MOD_##axis_, .scan_index = index_, \
 	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) | BIT(IIO_CHAN_INFO_SAMP_FREQ), \
 	.scan_type = { .sign = 's', .realbits = 16, .storagebits = 16, .endianness = IIO_LE } }
+static const struct iio_event_spec sc_fsin_event = {
+	.type = IIO_EV_TYPE_CHANGE,
+	.dir = IIO_EV_DIR_RISING,
+	.mask_separate = BIT(IIO_EV_INFO_ENABLE),
+};
 static const struct iio_chan_spec sc_channels[] = {
 	SC_CHAN(IIO_ACCEL, X, 0), SC_CHAN(IIO_ACCEL, Y, 1), SC_CHAN(IIO_ACCEL, Z, 2),
 	SC_CHAN(IIO_ANGL_VEL, X, 3), SC_CHAN(IIO_ANGL_VEL, Y, 4), SC_CHAN(IIO_ANGL_VEL, Z, 5),
 	IIO_CHAN_SOFT_TIMESTAMP(6),
+	{ .type = IIO_COUNT, .channel = 0, .indexed = 1, .scan_index = -1,
+	  .event_spec = &sc_fsin_event, .num_event_specs = 1 },
 };
 static const unsigned long sc_masks[] = { GENMASK(5, 0), 0 };
 static void sc_shutdown(void *private)
 {
-	struct sc7u22 *st = private;
+	struct iio_dev *indio = private;
+	struct sc7u22 *st = iio_priv(indio);
 
+	sc_fsin_stop_capture(indio);
 	sc_fsin_disarm(st);
 	sc_halt(st);
 }
@@ -647,7 +734,7 @@ static int sc_probe(struct spi_device *spi)
 				IRQF_ONESHOT, "sc7u22", indio);
 	if (ret)
 		return ret;
-	ret = devm_add_action_or_reset(&spi->dev, sc_shutdown, st);
+	ret = devm_add_action_or_reset(&spi->dev, sc_shutdown, indio);
 	if (ret)
 		return ret;
 	ret = devm_iio_device_register(&spi->dev, indio);

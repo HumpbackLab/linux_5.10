@@ -36,3 +36,16 @@ Description:
                 each disabled-to-enabled transition, unlike diagnostics'
                 cumulative IMU IRQ count. Timestamps do not measure physical
                 IRQ-edge latency, camera exposure or IMU filter delay.
+
+What:           /sys/bus/iio/devices/iio:deviceX/events/in_count0_change_rising_en
+Date:           November 2026
+KernelVersion:  5.10 (TideSense vendor kernel)
+Contact:        TideSense maintainers
+Description:
+                Enable capture of rising edges from an external FSIN
+                source on fsin-gpios. This switches the pin to input before
+                arming the IRQ. Read edge timestamps in CLOCK_MONOTONIC
+                nanoseconds from the fd returned by IIO_GET_EVENT_FD_IOCTL.
+                Output and input are mutually exclusive. Disabling capture
+                releases the IRQ and leaves the pin in input mode until
+                fsin_enable is explicitly set.
