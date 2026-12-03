@@ -1033,6 +1033,17 @@ config VIDEO_OV8856
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov8856.
 
+config VIDEO_OV9282
+	tristate "OmniVision OV9281/OV9282 sensor support"
+	depends on I2C && VIDEO_V4L2 && OF && PM
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  This is a V4L2 sensor driver for the OmniVision OV9281 and OV9282
+	  monochrome cameras. To compile this driver as a module, choose M.
+	  The module will be called ov9282.
+
 config VIDEO_OV9640
 	tristate "OmniVision OV9640 sensor support"
 	depends on I2C && VIDEO_V4L2

@@ -376,10 +376,81 @@ static const struct bsp_crg_funcs hi3516cv610_crg_funcs = {
 	.unregister_clks = hi3516cv610_clk_unregister,
 };
 
+static const char *const sensor0_parents[] = {
+	"74p25m", "72m", "54m", "50m", "24m", "37p125m",
+	"36m", "27m", "25m", "12m",
+};
+
+static u32 sensor0_mux_table[] = { 0, 1, 2, 3, 4, 8, 9, 10, 11, 12 };
+
+static const struct bsp_mux_clock sensor0_mux[] = {
+	{
+		HI3516CV610_SENSOR0_MUX, "sensor0_mux",
+		sensor0_parents, ARRAY_SIZE(sensor0_parents),
+		CLK_SET_RATE_PARENT, 0, 12, 4, 0, sensor0_mux_table,
+	},
+};
+
+static const struct bsp_gate_clock sensor0_gate[] = {
+	{
+		HI3516CV610_SENSOR0_CLK, "sensor0_clk", "sensor0_mux",
+		CLK_SET_RATE_PARENT, 0, 4, 0,
+	},
+};
+
+static struct bsp_clock_data *hi3516cv610_sensor0_register(struct platform_device *pdev)
+{
+	struct bsp_clock_data *data;
+	int ret;
+
+	data = bsp_clk_alloc(pdev, HI3516CV610_SENSOR0_CLK + 1);
+	if (!data)
+		return ERR_PTR(-ENOMEM);
+
+	ret = bsp_clk_register_mux(sensor0_mux, ARRAY_SIZE(sensor0_mux), data);
+	if (ret)
+		return ERR_PTR(ret);
+
+	ret = bsp_clk_register_gate(sensor0_gate, ARRAY_SIZE(sensor0_gate), data);
+	if (ret)
+		goto unregister_mux;
+
+	ret = of_clk_add_provider(pdev->dev.of_node, of_clk_src_onecell_get,
+				  &data->clk_data);
+	if (ret)
+		goto unregister_gate;
+
+	return data;
+
+unregister_gate:
+	bsp_clk_unregister_gate(sensor0_gate, ARRAY_SIZE(sensor0_gate), data);
+unregister_mux:
+	bsp_clk_unregister_mux(sensor0_mux, ARRAY_SIZE(sensor0_mux), data);
+	return ERR_PTR(ret);
+}
+
+static void hi3516cv610_sensor0_unregister(const struct platform_device *pdev)
+{
+	struct bsp_crg_dev *crg = platform_get_drvdata(pdev);
+
+	of_clk_del_provider(pdev->dev.of_node);
+	bsp_clk_unregister_gate(sensor0_gate, ARRAY_SIZE(sensor0_gate), crg->clk_data);
+	bsp_clk_unregister_mux(sensor0_mux, ARRAY_SIZE(sensor0_mux), crg->clk_data);
+}
+
+static const struct bsp_crg_funcs hi3516cv610_sensor0_crg_funcs = {
+	.register_clks = hi3516cv610_sensor0_register,
+	.unregister_clks = hi3516cv610_sensor0_unregister,
+};
+
 static const struct of_device_id hi3516cv610_crg_match_table[] = {
 	{
 		.compatible = "vendor,hi3516cv610_clock",
 		.data = &hi3516cv610_crg_funcs
+	},
+	{
+		.compatible = "hisilicon,hi3516cv610-sensor0-crg",
+		.data = &hi3516cv610_sensor0_crg_funcs
 	},
 	{ }
 };

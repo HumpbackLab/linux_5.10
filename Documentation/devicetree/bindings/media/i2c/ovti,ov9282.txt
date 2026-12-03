@@ -1,0 +1,15 @@
+OmniVision OV9281 and OV9282 monochrome image sensors
+
+Required properties:
+- compatible: "ovti,ov9281" or "ovti,ov9282"
+- reg: I2C address of the sensor.
+- clocks: Reference to the 24 MHz external input clock.
+- port: CSI-2 source port, as described in video-interfaces.txt.
+  The endpoint must specify two data lanes and a 400 MHz link frequency.
+
+Optional properties:
+- reset-gpios: Reference to the sensor's XCLR or XSHUTDOWN GPIO.
+- resets: List of resets on a SoC reset controller wired to the sensor.
+- avdd-supply: 2.8 V analog power supply.
+- dovdd-supply: 1.8 V I/O power supply.
+- dvdd-supply: 1.2 V core power supply.

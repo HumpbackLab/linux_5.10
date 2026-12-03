@@ -134,4 +134,8 @@
 
 #define HI3516CV610_NR_CLKS 128
 
+/* Clock IDs for the separate SENSOR0 clock/reset register. */
+#define HI3516CV610_SENSOR0_MUX 0
+#define HI3516CV610_SENSOR0_CLK 1
+
 #endif

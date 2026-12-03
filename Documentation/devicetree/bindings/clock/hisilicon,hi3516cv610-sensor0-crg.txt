@@ -1,0 +1,19 @@
+HiSilicon Hi3516CV610 SENSOR0 clock and reset controller
+
+Required properties:
+- compatible: "hisilicon,hi3516cv610-sensor0-crg"
+- reg: Address and size of the SENSOR0 clock and reset register.
+- #clock-cells: Must be 1. Clock IDs are defined in
+  dt-bindings/clock/hi3516cv610-clock.h.
+- #reset-cells: Must be 2. The first cell is the register offset (0) and
+  the second cell is the reset bit index (0 for sensor reset, 1 for the
+  sensor control block reset).
+
+Example:
+
+	sensor0_crg: clock-controller@11018440 {
+		compatible = "hisilicon,hi3516cv610-sensor0-crg";
+		reg = <0x11018440 0x4>;
+		#clock-cells = <1>;
+		#reset-cells = <2>;
+	};
