@@ -7,6 +7,8 @@
 #include "core.h"
 
 static const struct flash_info general_parts[] = {
+	{ "py25q128ha", INFO(0x852018, 0, 64 * 1024, 256,
+			     SPI_NOR_NO_FR | SPI_NOR_SKIP_SFDP) },
 };
 
 static void spinor_default_init(struct spi_nor *nor)
