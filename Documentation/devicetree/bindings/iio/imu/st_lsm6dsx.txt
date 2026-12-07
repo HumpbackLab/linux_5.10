@@ -23,6 +23,11 @@ Optional properties:
   "data ready" (valid values: 1 or 2).
 - st,int2-input: Set INT2 to DEN input mode without stamping samples.
   Supported on the LSM6DSO. Use INT1 for interrupts when this property is set.
+- fsin-gpios: Active-high camera trigger output driven by a non-sleeping GPIO.
+  Supported on the LSM6DSO with a rising-edge INT1 interrupt. When enabled
+  through the gyroscope IIO device's fsin_enable attribute, every tenth
+  gyroscope data-ready edge emits a 100 us pulse. The GPIO is driven low
+  while triggering is disabled.
 - st,pullups : enable/disable internal i2c controller pullup resistors.
 - drive-open-drain: the interrupt/data ready line will be configured
   as open drain, which is useful if several sensors share the same

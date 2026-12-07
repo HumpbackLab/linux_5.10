@@ -367,6 +367,7 @@ struct st_lsm6dsx_sensor {
  * @dev: Pointer to instance of struct device (I2C or SPI).
  * @regmap: Register map of the device.
  * @irq: Device interrupt line (I2C or SPI).
+ * @fsin: Optional camera trigger driven from the gyroscope data-ready IRQ.
  * @fifo_lock: Mutex to prevent concurrent access to the hw FIFO.
  * @conf_lock: Mutex to prevent concurrent FIFO configuration update.
  * @page_lock: Mutex to prevent concurrent memory page configuration.
@@ -389,6 +390,7 @@ struct st_lsm6dsx_hw {
 	struct device *dev;
 	struct regmap *regmap;
 	int irq;
+	struct st_lsm6dsx_fsin *fsin;
 
 	struct mutex fifo_lock;
 	struct mutex conf_lock;

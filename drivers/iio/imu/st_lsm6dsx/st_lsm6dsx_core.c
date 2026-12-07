@@ -49,6 +49,8 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/hrtimer.h>
 #include <linux/iio/events.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/sysfs.h>
@@ -68,6 +70,37 @@
 #define ST_LSM6DSO_DEN_LEVEL_SENSITIVE	BIT(6)
 #define ST_LSM6DSO_CTRL9_XL_ADDR		0x18
 #define ST_LSM6DSO_DEN_STAMP_MASK	GENMASK(7, 5)
+
+#define ST_LSM6DSO_COUNTER_BDR_REG1	0x0b
+#define ST_LSM6DSO_DRDY_PULSED		BIT(7)
+#define ST_LSM6DSO_INT1_CTRL_ADDR	0x0d
+#define ST_LSM6DSO_INT1_FIFO_TH		BIT(3)
+#define ST_LSM6DSO_INT1_DRDY_G		BIT(1)
+#define ST_LSM6DSO_OUTX_L_G_ADDR		0x22
+#define ST_LSM6DSO_FIFO_STATUS2_ADDR	0x3b
+#define ST_LSM6DSO_FIFO_WTM_IA		BIT(7)
+#define ST_LSM6DSO_FSIN_ODR_MILLIHZ	208000
+#define ST_LSM6DSO_FSIN_DIVIDER		10
+#define ST_LSM6DSO_FSIN_PULSE_NS		100000
+
+struct st_lsm6dsx_fsin {
+	struct gpio_desc *gpio;
+	struct hrtimer timer;
+	raw_spinlock_t lock;
+	bool enabled;
+	bool resume;
+	unsigned int phase;
+	u64 irqs;
+	u64 pulses;
+	u64 rise_ns;
+	u64 max_high_ns;
+	u64 overruns;
+};
+
+static bool st_lsm6dsx_fsin_enabled(struct st_lsm6dsx_hw *hw)
+{
+	return hw->fsin && READ_ONCE(hw->fsin->enabled);
+}
 
 #define ST_LSM6DSX_REG_WHOAMI_ADDR		0x0f
 
@@ -1518,7 +1551,9 @@ __st_lsm6dsx_sensor_set_enable(struct st_lsm6dsx_sensor *sensor,
 			       bool enable)
 {
 	struct st_lsm6dsx_hw *hw = sensor->hw;
-	u32 odr = enable ? sensor->odr : 0;
+	bool fsin_gyro = sensor->id == ST_LSM6DSX_ID_GYRO &&
+			 st_lsm6dsx_fsin_enabled(hw);
+	u32 odr = enable || fsin_gyro ? sensor->odr : 0;
 	int err;
 
 	err = st_lsm6dsx_set_odr(sensor, odr);
@@ -1599,7 +1634,9 @@ static int st_lsm6dsx_read_raw(struct iio_dev *iio_dev,
 		if (ret)
 			break;
 
+		mutex_lock(&sensor->hw->conf_lock);
 		ret = st_lsm6dsx_read_oneshot(sensor, ch->address, val);
+		mutex_unlock(&sensor->hw->conf_lock);
 		iio_device_release_direct_mode(iio_dev);
 		break;
 	case IIO_CHAN_INFO_SAMP_FREQ:
@@ -1631,6 +1668,7 @@ static int st_lsm6dsx_write_raw(struct iio_dev *iio_dev,
 	if (err)
 		return err;
 
+	mutex_lock(&sensor->hw->conf_lock);
 	switch (mask) {
 	case IIO_CHAN_INFO_SCALE:
 		err = st_lsm6dsx_set_full_scale(sensor, val2);
@@ -1642,6 +1680,9 @@ static int st_lsm6dsx_write_raw(struct iio_dev *iio_dev,
 		val = st_lsm6dsx_check_odr(sensor, val, &data);
 		if (val < 0)
 			err = val;
+		else if (sensor->id == ST_LSM6DSX_ID_GYRO &&
+			 st_lsm6dsx_fsin_enabled(sensor->hw) && val != sensor->odr)
+			err = -EBUSY;
 		else
 			sensor->odr = val;
 		break;
@@ -1651,6 +1692,7 @@ static int st_lsm6dsx_write_raw(struct iio_dev *iio_dev,
 		break;
 	}
 
+	mutex_unlock(&sensor->hw->conf_lock);
 	iio_device_release_direct_mode(iio_dev);
 
 	return err;
@@ -1755,12 +1797,17 @@ st_lsm6dsx_write_event_config(struct iio_dev *iio_dev,
 	struct st_lsm6dsx_sensor *sensor = iio_priv(iio_dev);
 	struct st_lsm6dsx_hw *hw = sensor->hw;
 	u8 enable_event;
-	int err;
+	int err = 0;
 
 	if (type != IIO_EV_TYPE_THRESH)
 		return -EINVAL;
 
+	mutex_lock(&hw->conf_lock);
 	if (state) {
+		if (st_lsm6dsx_fsin_enabled(hw)) {
+			err = -EBUSY;
+			goto unlock;
+		}
 		enable_event = hw->enable_event | BIT(chan->channel2);
 
 		/* do not enable events if they are already enabled */
@@ -1776,23 +1823,23 @@ st_lsm6dsx_write_event_config(struct iio_dev *iio_dev,
 
 	/* stop here if no changes have been made */
 	if (hw->enable_event == enable_event)
-		return 0;
+		goto unlock;
 
 	err = st_lsm6dsx_event_setup(hw, state);
 	if (err < 0)
-		return err;
+		goto unlock;
 
-	mutex_lock(&hw->conf_lock);
 	if (enable_event || !(hw->fifo_mask & BIT(sensor->id)))
 		err = __st_lsm6dsx_sensor_set_enable(sensor, state);
-	mutex_unlock(&hw->conf_lock);
 	if (err < 0)
-		return err;
+		goto unlock;
 
 out:
 	hw->enable_event = enable_event;
 
-	return 0;
+unlock:
+	mutex_unlock(&hw->conf_lock);
+	return err;
 }
 
 int st_lsm6dsx_set_watermark(struct iio_dev *iio_dev, unsigned int val)
@@ -1901,6 +1948,167 @@ static const struct iio_info st_lsm6dsx_acc_info = {
 	.write_raw_get_fmt = st_lsm6dsx_write_raw_get_fmt,
 };
 
+static enum hrtimer_restart st_lsm6dsx_fsin_fall(struct hrtimer *timer)
+{
+	struct st_lsm6dsx_fsin *fsin = container_of(timer, struct st_lsm6dsx_fsin,
+						  timer);
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&fsin->lock, flags);
+	gpiod_set_value(fsin->gpio, 0);
+	fsin->max_high_ns = max(fsin->max_high_ns, ktime_get_ns() - fsin->rise_ns);
+	raw_spin_unlock_irqrestore(&fsin->lock, flags);
+
+	return HRTIMER_NORESTART;
+}
+
+static irqreturn_t st_lsm6dsx_fsin_irq(int irq, void *private)
+{
+	struct st_lsm6dsx_hw *hw = private;
+	struct st_lsm6dsx_fsin *fsin = hw->fsin;
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&fsin->lock, flags);
+	if (fsin->enabled) {
+		fsin->irqs++;
+		if (++fsin->phase == ST_LSM6DSO_FSIN_DIVIDER) {
+			fsin->phase = 0;
+			if (hrtimer_active(&fsin->timer)) {
+				fsin->overruns++;
+			} else {
+				gpiod_set_value(fsin->gpio, 1);
+				fsin->rise_ns = ktime_get_ns();
+				fsin->pulses++;
+				hrtimer_start(&fsin->timer,
+					      ns_to_ktime(ST_LSM6DSO_FSIN_PULSE_NS),
+					      HRTIMER_MODE_REL_HARD);
+			}
+		}
+	}
+	raw_spin_unlock_irqrestore(&fsin->lock, flags);
+
+	return IRQ_WAKE_THREAD;
+}
+
+static int st_lsm6dsx_fsin_route(struct st_lsm6dsx_hw *hw, unsigned int source)
+{
+	return st_lsm6dsx_update_bits_locked(hw, ST_LSM6DSO_INT1_CTRL_ADDR,
+			ST_LSM6DSO_INT1_FIFO_TH | ST_LSM6DSO_INT1_DRDY_G,
+			source);
+}
+
+/* Hold conf_lock across changes to INT1 routing and gyroscope ODR. */
+static int st_lsm6dsx_fsin_set(struct st_lsm6dsx_hw *hw, bool enable)
+{
+	struct st_lsm6dsx_sensor *gyro = iio_priv(hw->iio_devs[ST_LSM6DSX_ID_GYRO]);
+	struct st_lsm6dsx_fsin *fsin = hw->fsin;
+	unsigned long flags;
+	int ret = 0, err;
+
+	if (enable) {
+		if (fsin->enabled)
+			return 0;
+		if (hw->enable_event)
+			return -EBUSY;
+		if (hrtimer_resolution >= ST_LSM6DSO_FSIN_PULSE_NS)
+			return -EOPNOTSUPP;
+
+		ret = st_lsm6dsx_set_odr(gyro, gyro->odr);
+		if (!ret)
+			ret = st_lsm6dsx_fsin_route(hw, 0);
+		if (!ret) {
+			/* Let pending FIFO interrupts finish before counting DRDY. */
+			synchronize_irq(hw->irq);
+			raw_spin_lock_irqsave(&fsin->lock, flags);
+			fsin->phase = 0;
+			fsin->irqs = 0;
+			fsin->pulses = 0;
+			fsin->rise_ns = 0;
+			fsin->max_high_ns = 0;
+			fsin->overruns = 0;
+			WRITE_ONCE(fsin->enabled, true);
+			raw_spin_unlock_irqrestore(&fsin->lock, flags);
+
+			ret = st_lsm6dsx_fsin_route(hw, ST_LSM6DSO_INT1_DRDY_G);
+			if (!ret)
+				return 0;
+		}
+	}
+
+	disable_irq(hw->irq);
+	hrtimer_cancel(&fsin->timer);
+	gpiod_set_value(fsin->gpio, 0);
+	WRITE_ONCE(fsin->enabled, false);
+	err = st_lsm6dsx_fsin_route(hw, ST_LSM6DSO_INT1_FIFO_TH);
+	if (!ret)
+		ret = err;
+	if (!(hw->enable_mask & BIT(ST_LSM6DSX_ID_GYRO))) {
+		err = st_lsm6dsx_set_odr(gyro, 0);
+		if (!ret)
+			ret = err;
+	}
+	enable_irq(hw->irq);
+	return ret;
+}
+
+static ssize_t fsin_enable_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct st_lsm6dsx_sensor *gyro = iio_priv(dev_to_iio_dev(dev));
+
+	return sysfs_emit(buf, "%u\n", st_lsm6dsx_fsin_enabled(gyro->hw));
+}
+
+static ssize_t fsin_enable_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t len)
+{
+	struct st_lsm6dsx_sensor *gyro = iio_priv(dev_to_iio_dev(dev));
+	struct st_lsm6dsx_hw *hw = gyro->hw;
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	mutex_lock(&hw->conf_lock);
+	ret = st_lsm6dsx_fsin_set(hw, enable);
+	mutex_unlock(&hw->conf_lock);
+
+	return ret ?: len;
+}
+
+static ssize_t fsin_diagnostics_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct st_lsm6dsx_sensor *gyro = iio_priv(dev_to_iio_dev(dev));
+	struct st_lsm6dsx_fsin *fsin = gyro->hw->fsin;
+	u64 irqs, pulses, rise_ns, max_high_ns, overruns;
+	unsigned long flags;
+	bool enabled;
+
+	raw_spin_lock_irqsave(&fsin->lock, flags);
+	enabled = fsin->enabled;
+	irqs = fsin->irqs;
+	pulses = fsin->pulses;
+	rise_ns = fsin->rise_ns;
+	max_high_ns = fsin->max_high_ns;
+	overruns = fsin->overruns;
+	raw_spin_unlock_irqrestore(&fsin->lock, flags);
+
+	return sysfs_emit(buf,
+			  "enable=%u\ndivider=%u\npulse_width_ns=%u\n"
+			  "gyro_millihz=%u\nirqs=%llu\npulses=%llu\n"
+			  "last_gpio_write_ns=%llu\nmax_gpio_high_ns=%llu\noverruns=%llu\n",
+			  enabled, ST_LSM6DSO_FSIN_DIVIDER, ST_LSM6DSO_FSIN_PULSE_NS,
+			  READ_ONCE(gyro->odr), irqs, pulses, rise_ns,
+			  max_high_ns, overruns);
+}
+
+static IIO_DEVICE_ATTR_RW(fsin_enable, 0);
+static IIO_DEVICE_ATTR_RO(fsin_diagnostics, 0);
+
 static struct attribute *st_lsm6dsx_gyro_attributes[] = {
 	&iio_dev_attr_sampling_frequency_available.dev_attr.attr,
 	&iio_dev_attr_in_anglvel_scale_available.dev_attr.attr,
@@ -1918,6 +2126,57 @@ static const struct iio_info st_lsm6dsx_gyro_info = {
 	.hwfifo_set_watermark = st_lsm6dsx_set_watermark,
 	.write_raw_get_fmt = st_lsm6dsx_write_raw_get_fmt,
 };
+
+static struct attribute *st_lsm6dsx_fsin_attributes[] = {
+	&iio_dev_attr_sampling_frequency_available.dev_attr.attr,
+	&iio_dev_attr_in_anglvel_scale_available.dev_attr.attr,
+	&iio_dev_attr_fsin_enable.dev_attr.attr,
+	&iio_dev_attr_fsin_diagnostics.dev_attr.attr,
+	NULL,
+};
+
+static const struct attribute_group st_lsm6dsx_fsin_attribute_group = {
+	.attrs = st_lsm6dsx_fsin_attributes,
+};
+
+static int st_lsm6dsx_fsin_setup(struct st_lsm6dsx_hw *hw, int hw_id)
+{
+	struct st_lsm6dsx_fsin *fsin;
+	struct st_lsm6dsx_sensor *sensor;
+	struct iio_info *info;
+	int i;
+
+	if (!device_property_present(hw->dev, "fsin-gpios"))
+		return 0;
+	if (hw_id != ST_LSM6DSO_ID || hw->irq <= 0)
+		return dev_err_probe(hw->dev, -EINVAL, "FSIN requires LSM6DSO INT1\n");
+
+	fsin = devm_kzalloc(hw->dev, sizeof(*fsin), GFP_KERNEL);
+	if (!fsin)
+		return -ENOMEM;
+	fsin->gpio = devm_gpiod_get(hw->dev, "fsin", GPIOD_OUT_LOW);
+	if (IS_ERR(fsin->gpio))
+		return dev_err_probe(hw->dev, PTR_ERR(fsin->gpio), "failed to get FSIN GPIO\n");
+	if (gpiod_cansleep(fsin->gpio))
+		return dev_err_probe(hw->dev, -EINVAL, "FSIN GPIO must not sleep\n");
+
+	info = devm_kmemdup(hw->dev, &st_lsm6dsx_gyro_info, sizeof(*info), GFP_KERNEL);
+	if (!info)
+		return -ENOMEM;
+	info->attrs = &st_lsm6dsx_fsin_attribute_group;
+	hw->iio_devs[ST_LSM6DSX_ID_GYRO]->info = info;
+	for (i = 0; i < ST_LSM6DSX_ID_EXT0; i++) {
+		sensor = iio_priv(hw->iio_devs[i]);
+		sensor->odr = ST_LSM6DSO_FSIN_ODR_MILLIHZ;
+	}
+
+	raw_spin_lock_init(&fsin->lock);
+	hrtimer_init(&fsin->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_HARD);
+	fsin->timer.function = st_lsm6dsx_fsin_fall;
+	hw->fsin = fsin;
+
+	return 0;
+}
 
 static int st_lsm6dsx_get_drdy_pin(struct st_lsm6dsx_hw *hw, int *drdy_pin)
 {
@@ -1949,9 +2208,9 @@ st_lsm6dsx_get_drdy_reg(struct st_lsm6dsx_hw *hw,
 		*drdy_reg = &hw->settings->irq_config.irq1;
 		break;
 	case 2:
-		if (device_property_read_bool(hw->dev, "st,int2-input"))
+		if (hw->fsin || device_property_read_bool(hw->dev, "st,int2-input"))
 			return dev_err_probe(hw->dev, -EINVAL,
-					     "INT2 is configured as an input\n");
+					     "INT1 required for this configuration\n");
 		hw->irq_routing = &hw->settings->irq_config.irq2_func;
 		*drdy_reg = &hw->settings->irq_config.irq2;
 		break;
@@ -2295,7 +2554,21 @@ static irqreturn_t st_lsm6dsx_handler_thread(int irq, void *private)
 {
 	struct st_lsm6dsx_hw *hw = private;
 	int fifo_len = 0, len;
+	bool fsin = st_lsm6dsx_fsin_enabled(hw);
 	bool event;
+
+	if (fsin) {
+		u8 data[ST_LSM6DSX_SAMPLE_SIZE];
+		int err;
+
+		err = st_lsm6dsx_read_locked(hw, ST_LSM6DSO_OUTX_L_G_ADDR,
+					     data, sizeof(data));
+		if (err)
+			dev_err_ratelimited(hw->dev, "failed to acknowledge gyro DRDY: %d\n",
+					    err);
+		if (!READ_ONCE(hw->fifo_mask))
+			return IRQ_HANDLED;
+	}
 
 	event = st_lsm6dsx_report_motion_event(hw);
 
@@ -2315,14 +2588,34 @@ static irqreturn_t st_lsm6dsx_handler_thread(int irq, void *private)
 	 */
 	do {
 		mutex_lock(&hw->fifo_lock);
-		len = hw->settings->fifo_ops.read_fifo(hw);
+		if (fsin) {
+			u8 status;
+
+			/* Preserve the configured watermark in DRDY IRQ mode. */
+			len = st_lsm6dsx_read_locked(hw, ST_LSM6DSO_FIFO_STATUS2_ADDR,
+						   &status, sizeof(status));
+			if (!len && (status & ST_LSM6DSO_FIFO_WTM_IA))
+				len = hw->settings->fifo_ops.read_fifo(hw);
+		} else {
+			len = hw->settings->fifo_ops.read_fifo(hw);
+		}
 		mutex_unlock(&hw->fifo_lock);
 
 		if (len > 0)
 			fifo_len += len;
 	} while (len > 0);
 
-	return fifo_len || event ? IRQ_HANDLED : IRQ_NONE;
+	return fifo_len || event || fsin ? IRQ_HANDLED : IRQ_NONE;
+}
+
+static void st_lsm6dsx_fsin_cleanup(void *data)
+{
+	struct st_lsm6dsx_hw *hw = data;
+
+	mutex_lock(&hw->conf_lock);
+	if (st_lsm6dsx_fsin_enabled(hw))
+		st_lsm6dsx_fsin_set(hw, false);
+	mutex_unlock(&hw->conf_lock);
 }
 
 static int st_lsm6dsx_irq_setup(struct st_lsm6dsx_hw *hw)
@@ -2331,6 +2624,7 @@ static int st_lsm6dsx_irq_setup(struct st_lsm6dsx_hw *hw)
 	const struct st_lsm6dsx_reg *reg;
 	struct device *dev = hw->dev;
 	unsigned long irq_type;
+	irq_handler_t handler = NULL;
 	bool irq_active_low;
 	int err;
 
@@ -2369,10 +2663,25 @@ static int st_lsm6dsx_irq_setup(struct st_lsm6dsx_hw *hw)
 		irq_type |= IRQF_SHARED;
 	}
 
+	if (hw->fsin) {
+		if (irq_type != IRQF_TRIGGER_RISING)
+			return dev_err_probe(dev, -EINVAL,
+					     "FSIN requires a dedicated rising-edge IRQ\n");
+		err = st_lsm6dsx_update_bits_locked(hw, ST_LSM6DSO_COUNTER_BDR_REG1,
+						    ST_LSM6DSO_DRDY_PULSED,
+						    ST_LSM6DSO_DRDY_PULSED);
+		if (err)
+			return err;
+		/* Count DRDY edges even when the threaded FIFO reader is busy. */
+		handler = st_lsm6dsx_fsin_irq;
+	} else {
+		irq_type |= IRQF_ONESHOT;
+	}
+
 	err = devm_request_threaded_irq(hw->dev, hw->irq,
-					NULL,
+					handler,
 					st_lsm6dsx_handler_thread,
-					irq_type | IRQF_ONESHOT,
+					irq_type,
 					"lsm6dsx", hw);
 	if (err) {
 		dev_err(hw->dev, "failed to request trigger irq %d\n",
@@ -2425,6 +2734,10 @@ int st_lsm6dsx_probe(struct device *dev, int irq, int hw_id,
 			return -ENOMEM;
 	}
 
+	err = st_lsm6dsx_fsin_setup(hw, hw_id);
+	if (err)
+		return err;
+
 	err = st_lsm6dsx_init_device(hw);
 	if (err < 0)
 		return err;
@@ -2443,6 +2756,12 @@ int st_lsm6dsx_probe(struct device *dev, int irq, int hw_id,
 
 		err = st_lsm6dsx_fifo_setup(hw);
 		if (err < 0)
+			return err;
+	}
+
+	if (hw->fsin) {
+		err = devm_add_action_or_reset(dev, st_lsm6dsx_fsin_cleanup, hw);
+		if (err)
 			return err;
 	}
 
@@ -2472,6 +2791,16 @@ static int __maybe_unused st_lsm6dsx_suspend(struct device *dev)
 	struct st_lsm6dsx_hw *hw = dev_get_drvdata(dev);
 	struct st_lsm6dsx_sensor *sensor;
 	int i, err = 0;
+
+	if (hw->fsin) {
+		mutex_lock(&hw->conf_lock);
+		hw->fsin->resume = st_lsm6dsx_fsin_enabled(hw);
+		if (hw->fsin->resume)
+			err = st_lsm6dsx_fsin_set(hw, false);
+		mutex_unlock(&hw->conf_lock);
+		if (err)
+			return err;
+	}
 
 	for (i = 0; i < ST_LSM6DSX_ID_MAX; i++) {
 		if (!hw->iio_devs[i])
@@ -2542,6 +2871,15 @@ static int __maybe_unused st_lsm6dsx_resume(struct device *dev)
 
 	if (hw->fifo_mask)
 		err = st_lsm6dsx_resume_fifo(hw);
+	if (err)
+		return err;
+
+	if (hw->fsin && hw->fsin->resume) {
+		mutex_lock(&hw->conf_lock);
+		err = st_lsm6dsx_fsin_set(hw, true);
+		hw->fsin->resume = false;
+		mutex_unlock(&hw->conf_lock);
+	}
 
 	return err;
 }
