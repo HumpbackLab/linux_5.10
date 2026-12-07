@@ -63,6 +63,12 @@
 
 #include "st_lsm6dsx.h"
 
+#define ST_LSM6DSO_CTRL6_C_ADDR		0x15
+#define ST_LSM6DSO_DEN_MODE_MASK		GENMASK(7, 5)
+#define ST_LSM6DSO_DEN_LEVEL_SENSITIVE	BIT(6)
+#define ST_LSM6DSO_CTRL9_XL_ADDR		0x18
+#define ST_LSM6DSO_DEN_STAMP_MASK	GENMASK(7, 5)
+
 #define ST_LSM6DSX_REG_WHOAMI_ADDR		0x0f
 
 #define ST_LSM6DSX_TS_SENSITIVITY		25000UL /* 25us */
@@ -1943,6 +1949,9 @@ st_lsm6dsx_get_drdy_reg(struct st_lsm6dsx_hw *hw,
 		*drdy_reg = &hw->settings->irq_config.irq1;
 		break;
 	case 2:
+		if (device_property_read_bool(hw->dev, "st,int2-input"))
+			return dev_err_probe(hw->dev, -EINVAL,
+					     "INT2 is configured as an input\n");
 		hw->irq_routing = &hw->settings->irq_config.irq2_func;
 		*drdy_reg = &hw->settings->irq_config.irq2;
 		break;
@@ -2105,14 +2114,42 @@ static int st_lsm6dsx_reset_device(struct st_lsm6dsx_hw *hw)
 	return 0;
 }
 
+static int st_lsm6dsx_configure_int2_input(struct st_lsm6dsx_hw *hw)
+{
+	int err;
+
+	if (!device_property_read_bool(hw->dev, "st,int2-input"))
+		return 0;
+
+	/* Keep DEN from replacing the least significant bits of the samples. */
+	err = regmap_update_bits(hw->regmap, ST_LSM6DSO_CTRL9_XL_ADDR,
+				 ST_LSM6DSO_DEN_STAMP_MASK, 0);
+	if (err)
+		return err;
+
+	/* Level-sensitive DEN mode makes INT2 an input without gating samples. */
+	return regmap_update_bits(hw->regmap, ST_LSM6DSO_CTRL6_C_ADDR,
+				  ST_LSM6DSO_DEN_MODE_MASK,
+				  ST_LSM6DSO_DEN_LEVEL_SENSITIVE);
+}
+
 static int st_lsm6dsx_init_device(struct st_lsm6dsx_hw *hw)
 {
 	const struct st_lsm6dsx_reg *reg;
+	const struct st_lsm6dsx_reg *drdy_reg;
 	int err;
+
+	err = st_lsm6dsx_get_drdy_reg(hw, &drdy_reg);
+	if (err)
+		return err;
 
 	err = st_lsm6dsx_reset_device(hw);
 	if (err < 0)
 		return err;
+
+	err = st_lsm6dsx_configure_int2_input(hw);
+	if (err)
+		return dev_err_probe(hw->dev, err, "failed to configure INT2 input\n");
 
 	/* enable Block Data Update */
 	reg = &hw->settings->bdu;
@@ -2121,13 +2158,9 @@ static int st_lsm6dsx_init_device(struct st_lsm6dsx_hw *hw)
 	if (err < 0)
 		return err;
 
-	/* enable FIFO watermak interrupt */
-	err = st_lsm6dsx_get_drdy_reg(hw, &reg);
-	if (err < 0)
-		return err;
-
-	err = regmap_update_bits(hw->regmap, reg->addr, reg->mask,
-				 ST_LSM6DSX_SHIFT_VAL(1, reg->mask));
+	/* enable FIFO watermark interrupt */
+	err = regmap_update_bits(hw->regmap, drdy_reg->addr, drdy_reg->mask,
+				 ST_LSM6DSX_SHIFT_VAL(1, drdy_reg->mask));
 	if (err < 0)
 		return err;
 
@@ -2359,6 +2392,11 @@ int st_lsm6dsx_probe(struct device *dev, int irq, int hw_id,
 	const char *name = NULL;
 	int i, err;
 
+	if (device_property_read_bool(dev, "st,int2-input") &&
+	    hw_id != ST_LSM6DSO_ID)
+		return dev_err_probe(dev, -EINVAL,
+				     "INT2 input mode is unsupported\n");
+
 	hw = devm_kzalloc(dev, sizeof(*hw), GFP_KERNEL);
 	if (!hw)
 		return -ENOMEM;
@@ -2473,6 +2511,10 @@ static int __maybe_unused st_lsm6dsx_resume(struct device *dev)
 	struct st_lsm6dsx_hw *hw = dev_get_drvdata(dev);
 	struct st_lsm6dsx_sensor *sensor;
 	int i, err = 0;
+
+	err = st_lsm6dsx_configure_int2_input(hw);
+	if (err)
+		return dev_err_probe(dev, err, "failed to restore INT2 input\n");
 
 	for (i = 0; i < ST_LSM6DSX_ID_MAX; i++) {
 		if (!hw->iio_devs[i])
