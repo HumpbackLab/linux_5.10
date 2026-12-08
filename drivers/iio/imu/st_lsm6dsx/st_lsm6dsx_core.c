@@ -93,6 +93,7 @@ struct st_lsm6dsx_fsin {
 	u64 irqs;
 	u64 pulses;
 	u64 rise_ns;
+	u64 min_high_ns;
 	u64 max_high_ns;
 	u64 overruns;
 };
@@ -1953,10 +1954,20 @@ static enum hrtimer_restart st_lsm6dsx_fsin_fall(struct hrtimer *timer)
 	struct st_lsm6dsx_fsin *fsin = container_of(timer, struct st_lsm6dsx_fsin,
 						  timer);
 	unsigned long flags;
+	u64 deadline, high_ns;
 
 	raw_spin_lock_irqsave(&fsin->lock, flags);
+	deadline = fsin->rise_ns + ST_LSM6DSO_FSIN_PULSE_NS;
+	if (ktime_get_ns() < deadline) {
+		hrtimer_set_expires(timer, ns_to_ktime(deadline));
+		raw_spin_unlock_irqrestore(&fsin->lock, flags);
+		return HRTIMER_RESTART;
+	}
 	gpiod_set_value(fsin->gpio, 0);
-	fsin->max_high_ns = max(fsin->max_high_ns, ktime_get_ns() - fsin->rise_ns);
+	high_ns = ktime_get_ns() - fsin->rise_ns;
+	if (!fsin->min_high_ns || high_ns < fsin->min_high_ns)
+		fsin->min_high_ns = high_ns;
+	fsin->max_high_ns = max(fsin->max_high_ns, high_ns);
 	raw_spin_unlock_irqrestore(&fsin->lock, flags);
 
 	return HRTIMER_NORESTART;
@@ -1980,8 +1991,9 @@ static irqreturn_t st_lsm6dsx_fsin_irq(int irq, void *private)
 				fsin->rise_ns = ktime_get_ns();
 				fsin->pulses++;
 				hrtimer_start(&fsin->timer,
-					      ns_to_ktime(ST_LSM6DSO_FSIN_PULSE_NS),
-					      HRTIMER_MODE_REL_HARD);
+					      ns_to_ktime(fsin->rise_ns +
+							  ST_LSM6DSO_FSIN_PULSE_NS),
+					      HRTIMER_MODE_ABS_PINNED_HARD);
 			}
 		}
 	}
@@ -2024,6 +2036,7 @@ static int st_lsm6dsx_fsin_set(struct st_lsm6dsx_hw *hw, bool enable)
 			fsin->irqs = 0;
 			fsin->pulses = 0;
 			fsin->rise_ns = 0;
+			fsin->min_high_ns = 0;
 			fsin->max_high_ns = 0;
 			fsin->overruns = 0;
 			WRITE_ONCE(fsin->enabled, true);
@@ -2084,7 +2097,7 @@ static ssize_t fsin_diagnostics_show(struct device *dev,
 {
 	struct st_lsm6dsx_sensor *gyro = iio_priv(dev_to_iio_dev(dev));
 	struct st_lsm6dsx_fsin *fsin = gyro->hw->fsin;
-	u64 irqs, pulses, rise_ns, max_high_ns, overruns;
+	u64 irqs, pulses, rise_ns, min_high_ns, max_high_ns, overruns;
 	unsigned long flags;
 	bool enabled;
 
@@ -2093,6 +2106,7 @@ static ssize_t fsin_diagnostics_show(struct device *dev,
 	irqs = fsin->irqs;
 	pulses = fsin->pulses;
 	rise_ns = fsin->rise_ns;
+	min_high_ns = fsin->min_high_ns;
 	max_high_ns = fsin->max_high_ns;
 	overruns = fsin->overruns;
 	raw_spin_unlock_irqrestore(&fsin->lock, flags);
@@ -2100,10 +2114,11 @@ static ssize_t fsin_diagnostics_show(struct device *dev,
 	return sysfs_emit(buf,
 			  "enable=%u\ndivider=%u\npulse_width_ns=%u\n"
 			  "gyro_millihz=%u\nirqs=%llu\npulses=%llu\n"
-			  "last_gpio_write_ns=%llu\nmax_gpio_high_ns=%llu\noverruns=%llu\n",
+			  "last_gpio_write_ns=%llu\nmin_gpio_high_ns=%llu\n"
+			  "max_gpio_high_ns=%llu\noverruns=%llu\n",
 			  enabled, ST_LSM6DSO_FSIN_DIVIDER, ST_LSM6DSO_FSIN_PULSE_NS,
 			  READ_ONCE(gyro->odr), irqs, pulses, rise_ns,
-			  max_high_ns, overruns);
+			  min_high_ns, max_high_ns, overruns);
 }
 
 static IIO_DEVICE_ATTR_RW(fsin_enable, 0);
@@ -2171,7 +2186,7 @@ static int st_lsm6dsx_fsin_setup(struct st_lsm6dsx_hw *hw, int hw_id)
 	}
 
 	raw_spin_lock_init(&fsin->lock);
-	hrtimer_init(&fsin->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL_HARD);
+	hrtimer_init(&fsin->timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS_PINNED_HARD);
 	fsin->timer.function = st_lsm6dsx_fsin_fall;
 	hw->fsin = fsin;
 
