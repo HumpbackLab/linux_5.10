@@ -645,7 +645,11 @@ int st_lsm6dsx_flush_fifo(struct st_lsm6dsx_hw *hw)
 
 	mutex_lock(&hw->fifo_lock);
 
-	hw->settings->fifo_ops.read_fifo(hw);
+	/* Probe can encounter FIFO data retained across a warm reset before
+	 * a sample pattern has been configured. Switching to bypass clears it.
+	 */
+	if (hw->sip)
+		hw->settings->fifo_ops.read_fifo(hw);
 	err = st_lsm6dsx_set_fifo_mode(hw, ST_LSM6DSX_FIFO_BYPASS);
 
 	mutex_unlock(&hw->fifo_lock);
