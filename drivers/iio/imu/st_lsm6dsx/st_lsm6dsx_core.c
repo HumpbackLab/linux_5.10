@@ -51,6 +51,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/hrtimer.h>
+#include <linux/iio/buffer.h>
 #include <linux/iio/events.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/sysfs.h>
@@ -76,6 +77,10 @@
 #define ST_LSM6DSO_INT1_CTRL_ADDR	0x0d
 #define ST_LSM6DSO_INT1_FIFO_TH		BIT(3)
 #define ST_LSM6DSO_INT1_DRDY_G		BIT(1)
+#define ST_LSM6DSO_INT1_DRDY_XL		BIT(0)
+#define ST_LSM6DSO_STATUS_REG		0x1e
+#define ST_LSM6DSO_STATUS_GDA		BIT(1)
+#define ST_LSM6DSO_STATUS_XLDA		BIT(0)
 #define ST_LSM6DSO_OUTX_L_G_ADDR		0x22
 #define ST_LSM6DSO_FIFO_STATUS2_ADDR	0x3b
 #define ST_LSM6DSO_FIFO_WTM_IA		BIT(7)
@@ -96,6 +101,18 @@ struct st_lsm6dsx_fsin {
 	u64 min_high_ns;
 	u64 max_high_ns;
 	u64 overruns;
+
+	/* Buffered, synchronous DRDY capture is independent of camera streaming. */
+	u8 scan_mask;
+	u64 stamp_ns;
+	u64 last_scan_ns;
+	u64 scans;
+	u64 max_read_ns;
+	u64 late_reads;
+	u64 not_ready;
+	u64 read_errors;
+	u64 gaps;
+	u64 buffer_drops;
 };
 
 static bool st_lsm6dsx_fsin_enabled(struct st_lsm6dsx_hw *hw)
@@ -1805,7 +1822,7 @@ st_lsm6dsx_write_event_config(struct iio_dev *iio_dev,
 
 	mutex_lock(&hw->conf_lock);
 	if (state) {
-		if (st_lsm6dsx_fsin_enabled(hw)) {
+		if (st_lsm6dsx_fsin_enabled(hw) || (hw->fsin && hw->fsin->scan_mask)) {
 			err = -EBUSY;
 			goto unlock;
 		}
@@ -1975,11 +1992,13 @@ static enum hrtimer_restart st_lsm6dsx_fsin_fall(struct hrtimer *timer)
 
 static irqreturn_t st_lsm6dsx_fsin_irq(int irq, void *private)
 {
+	u64 stamp = ktime_get_ns();
 	struct st_lsm6dsx_hw *hw = private;
 	struct st_lsm6dsx_fsin *fsin = hw->fsin;
 	unsigned long flags;
 
 	raw_spin_lock_irqsave(&fsin->lock, flags);
+	fsin->stamp_ns = stamp;
 	if (fsin->enabled) {
 		fsin->irqs++;
 		if (++fsin->phase == ST_LSM6DSO_FSIN_DIVIDER) {
@@ -2005,8 +2024,68 @@ static irqreturn_t st_lsm6dsx_fsin_irq(int irq, void *private)
 static int st_lsm6dsx_fsin_route(struct st_lsm6dsx_hw *hw, unsigned int source)
 {
 	return st_lsm6dsx_update_bits_locked(hw, ST_LSM6DSO_INT1_CTRL_ADDR,
-			ST_LSM6DSO_INT1_FIFO_TH | ST_LSM6DSO_INT1_DRDY_G,
-			source);
+			ST_LSM6DSO_INT1_FIFO_TH | ST_LSM6DSO_INT1_DRDY_G |
+			ST_LSM6DSO_INT1_DRDY_XL, source);
+}
+
+static int st_lsm6dsx_route_scans(struct st_lsm6dsx_hw *hw, u8 mask)
+{
+	if (hw->fsin->enabled || (mask & BIT(ST_LSM6DSX_ID_GYRO)))
+		return st_lsm6dsx_fsin_route(hw, ST_LSM6DSO_INT1_DRDY_G);
+	if (mask & BIT(ST_LSM6DSX_ID_ACC))
+		return st_lsm6dsx_fsin_route(hw, ST_LSM6DSO_INT1_DRDY_XL);
+	return st_lsm6dsx_fsin_route(hw, ST_LSM6DSO_INT1_FIFO_TH);
+}
+
+/*
+ * Use one DRDY edge per six-axis scan on the synchronized Nano profile.
+ * Keep the normal tagged FIFO for other ODRs, clocks and sensor hubs.
+ * Called with conf_lock held. Never mix the two sources on INT1.
+ */
+int st_lsm6dsx_update_drdy(struct st_lsm6dsx_sensor *sensor, bool enable)
+{
+	struct st_lsm6dsx_hw *hw = sensor->hw;
+	struct st_lsm6dsx_fsin *fsin = hw->fsin;
+	struct iio_dev *indio = hw->iio_devs[sensor->id];
+	unsigned long flags;
+	u8 mask;
+	int err;
+
+	if (!fsin || hw->fifo_mask)
+		return -EOPNOTSUPP;
+	if (enable && (sensor->id >= ST_LSM6DSX_ID_EXT0 || hw->enable_event ||
+		       sensor->odr != ST_LSM6DSO_FSIN_ODR_MILLIHZ ||
+		       iio_device_get_clock(indio) != CLOCK_MONOTONIC))
+		return fsin->scan_mask ? -EBUSY : -EOPNOTSUPP;
+
+	mask = enable ? fsin->scan_mask | BIT(sensor->id) :
+			fsin->scan_mask & ~BIT(sensor->id);
+	disable_irq(hw->irq);
+	err = st_lsm6dsx_sensor_set_enable(sensor, enable);
+	if (err)
+		goto out;
+	err = st_lsm6dsx_route_scans(hw, mask);
+	if (err) {
+		st_lsm6dsx_sensor_set_enable(sensor, !enable);
+		goto out;
+	}
+	raw_spin_lock_irqsave(&fsin->lock, flags);
+	if (!fsin->scan_mask) {
+		fsin->scans = 0;
+		fsin->max_read_ns = 0;
+		fsin->late_reads = 0;
+		fsin->not_ready = 0;
+		fsin->read_errors = 0;
+		fsin->gaps = 0;
+		fsin->buffer_drops = 0;
+	}
+	fsin->scan_mask = mask;
+	if (mask)
+		fsin->last_scan_ns = 0;
+	raw_spin_unlock_irqrestore(&fsin->lock, flags);
+out:
+	enable_irq(hw->irq);
+	return err;
 }
 
 /* Hold conf_lock across changes to INT1 routing and gyroscope ODR. */
@@ -2015,22 +2094,27 @@ static int st_lsm6dsx_fsin_set(struct st_lsm6dsx_hw *hw, bool enable)
 	struct st_lsm6dsx_sensor *gyro = iio_priv(hw->iio_devs[ST_LSM6DSX_ID_GYRO]);
 	struct st_lsm6dsx_fsin *fsin = hw->fsin;
 	unsigned long flags;
+	bool gyro_drdy = fsin->scan_mask & BIT(ST_LSM6DSX_ID_GYRO);
 	int ret = 0, err;
 
 	if (enable) {
 		if (fsin->enabled)
 			return 0;
-		if (hw->enable_event)
+		if (hw->enable_event ||
+		    (fsin->scan_mask && gyro->odr != ST_LSM6DSO_FSIN_ODR_MILLIHZ))
 			return -EBUSY;
 		if (hrtimer_resolution >= ST_LSM6DSO_FSIN_PULSE_NS)
 			return -EOPNOTSUPP;
 
-		ret = st_lsm6dsx_set_odr(gyro, gyro->odr);
-		if (!ret)
-			ret = st_lsm6dsx_fsin_route(hw, 0);
+		/* Keep an existing gyro stream continuous across camera starts. */
+		if (!gyro_drdy) {
+			ret = st_lsm6dsx_set_odr(gyro, gyro->odr);
+			if (!ret)
+				ret = st_lsm6dsx_fsin_route(hw, 0);
+			if (!ret)
+				synchronize_irq(hw->irq);
+		}
 		if (!ret) {
-			/* Let pending FIFO interrupts finish before counting DRDY. */
-			synchronize_irq(hw->irq);
 			raw_spin_lock_irqsave(&fsin->lock, flags);
 			fsin->phase = 0;
 			fsin->irqs = 0;
@@ -2042,17 +2126,24 @@ static int st_lsm6dsx_fsin_set(struct st_lsm6dsx_hw *hw, bool enable)
 			WRITE_ONCE(fsin->enabled, true);
 			raw_spin_unlock_irqrestore(&fsin->lock, flags);
 
+			if (gyro_drdy)
+				return 0;
 			ret = st_lsm6dsx_fsin_route(hw, ST_LSM6DSO_INT1_DRDY_G);
 			if (!ret)
 				return 0;
 		}
 	}
 
-	disable_irq(hw->irq);
+	if (!gyro_drdy)
+		disable_irq(hw->irq);
+	raw_spin_lock_irqsave(&fsin->lock, flags);
+	WRITE_ONCE(fsin->enabled, false);
+	raw_spin_unlock_irqrestore(&fsin->lock, flags);
 	hrtimer_cancel(&fsin->timer);
 	gpiod_set_value(fsin->gpio, 0);
-	WRITE_ONCE(fsin->enabled, false);
-	err = st_lsm6dsx_fsin_route(hw, ST_LSM6DSO_INT1_FIFO_TH);
+	if (gyro_drdy)
+		return 0;
+	err = st_lsm6dsx_route_scans(hw, fsin->scan_mask);
 	if (!ret)
 		ret = err;
 	if (!(hw->enable_mask & BIT(ST_LSM6DSX_ID_GYRO))) {
@@ -2098,6 +2189,8 @@ static ssize_t fsin_diagnostics_show(struct device *dev,
 	struct st_lsm6dsx_sensor *gyro = iio_priv(dev_to_iio_dev(dev));
 	struct st_lsm6dsx_fsin *fsin = gyro->hw->fsin;
 	u64 irqs, pulses, rise_ns, min_high_ns, max_high_ns, overruns;
+	u64 stamp, last, scans, max_read, late, errors, not_ready, gaps, drops;
+	u8 mask;
 	unsigned long flags;
 	bool enabled;
 
@@ -2109,16 +2202,31 @@ static ssize_t fsin_diagnostics_show(struct device *dev,
 	min_high_ns = fsin->min_high_ns;
 	max_high_ns = fsin->max_high_ns;
 	overruns = fsin->overruns;
+	mask = fsin->scan_mask;
+	scans = fsin->scans;
+	stamp = fsin->stamp_ns;
+	last = fsin->last_scan_ns;
+	max_read = fsin->max_read_ns;
+	late = fsin->late_reads;
+	errors = fsin->read_errors;
+	not_ready = fsin->not_ready;
+	gaps = fsin->gaps;
+	drops = fsin->buffer_drops;
 	raw_spin_unlock_irqrestore(&fsin->lock, flags);
 
 	return sysfs_emit(buf,
 			  "enable=%u\ndivider=%u\npulse_width_ns=%u\n"
 			  "gyro_millihz=%u\nirqs=%llu\npulses=%llu\n"
 			  "last_gpio_write_ns=%llu\nmin_gpio_high_ns=%llu\n"
-			  "max_gpio_high_ns=%llu\noverruns=%llu\n",
+			  "max_gpio_high_ns=%llu\noverruns=%llu\n"
+			  "drdy_mask=%u\nscans=%llu\nlast_irq_ns=%llu\nlast_scan_ns=%llu\n"
+			  "max_irq_to_read_ns=%llu\nlate_reads=%llu\nspi_errors=%llu\n"
+			  "not_ready=%llu\ngaps=%llu\nbuffer_drops=%llu\n",
 			  enabled, ST_LSM6DSO_FSIN_DIVIDER, ST_LSM6DSO_FSIN_PULSE_NS,
 			  READ_ONCE(gyro->odr), irqs, pulses, rise_ns,
-			  min_high_ns, max_high_ns, overruns);
+			  min_high_ns, max_high_ns, overruns,
+			  mask, scans, stamp, last, max_read, late,
+			  errors, not_ready, gaps, drops);
 }
 
 static IIO_DEVICE_ATTR_RW(fsin_enable, 0);
@@ -2183,6 +2291,7 @@ static int st_lsm6dsx_fsin_setup(struct st_lsm6dsx_hw *hw, int hw_id)
 	for (i = 0; i < ST_LSM6DSX_ID_EXT0; i++) {
 		sensor = iio_priv(hw->iio_devs[i]);
 		sensor->odr = ST_LSM6DSO_FSIN_ODR_MILLIHZ;
+		iio_device_set_clock(hw->iio_devs[i], CLOCK_MONOTONIC);
 	}
 
 	raw_spin_lock_init(&fsin->lock);
@@ -2565,12 +2674,81 @@ st_lsm6dsx_report_motion_event(struct st_lsm6dsx_hw *hw)
 	return data & event_settings->wakeup_src_status_mask;
 }
 
+/*
+ * STATUS_REG, one reserved byte, temperature, gyro XYZ and accel XYZ.
+ * The chip has BDU enabled. Read both triads in one SPI transaction; do
+ * not associate a stale register value with a later DRDY interrupt.
+ */
+static void st_lsm6dsx_read_drdy(struct st_lsm6dsx_hw *hw)
+{
+	struct st_lsm6dsx_fsin *fsin = hw->fsin;
+	const u64 period = DIV_ROUND_UP_ULL(NSEC_PER_SEC * 1000ULL,
+					    ST_LSM6DSO_FSIN_ODR_MILLIHZ);
+	u8 data[4 + 2 * ST_LSM6DSX_SAMPLE_SIZE];
+	u8 required = 0, mask = fsin->scan_mask;
+	unsigned long flags;
+	u64 stamp, elapsed;
+	int err, i;
+
+	raw_spin_lock_irqsave(&fsin->lock, flags);
+	stamp = fsin->stamp_ns;
+	/* Edges may coalesce while the threaded handler is scheduled. */
+	if (stamp == fsin->last_scan_ns) {
+		raw_spin_unlock_irqrestore(&fsin->lock, flags);
+		return;
+	}
+	raw_spin_unlock_irqrestore(&fsin->lock, flags);
+
+	err = st_lsm6dsx_read_locked(hw, ST_LSM6DSO_STATUS_REG, data, sizeof(data));
+	elapsed = ktime_get_ns() - stamp;
+	if (mask & BIT(ST_LSM6DSX_ID_GYRO))
+		required |= ST_LSM6DSO_STATUS_GDA;
+	if (mask & BIT(ST_LSM6DSX_ID_ACC))
+		required |= ST_LSM6DSO_STATUS_XLDA;
+
+	raw_spin_lock_irqsave(&fsin->lock, flags);
+	fsin->max_read_ns = max(fsin->max_read_ns, elapsed);
+	if (err) {
+		fsin->read_errors++;
+	} else if (stamp != fsin->stamp_ns || elapsed >= period) {
+		fsin->late_reads++;
+	} else if ((data[0] & required) != required) {
+		fsin->not_ready++;
+	} else {
+		if (fsin->last_scan_ns && stamp - fsin->last_scan_ns > period * 3 / 2)
+			fsin->gaps++;
+		fsin->scans++;
+		fsin->last_scan_ns = stamp;
+		raw_spin_unlock_irqrestore(&fsin->lock, flags);
+
+		for (i = 0; i < ST_LSM6DSX_ID_EXT0; i++) {
+			if (!(mask & BIT(i)))
+				continue;
+			memcpy(hw->scan[i].channels, data + 4 + i * ST_LSM6DSX_SAMPLE_SIZE,
+			       ST_LSM6DSX_SAMPLE_SIZE);
+			if (iio_push_to_buffers_with_timestamp(hw->iio_devs[i],
+							       &hw->scan[i], stamp)) {
+				raw_spin_lock_irqsave(&fsin->lock, flags);
+				fsin->buffer_drops++;
+				raw_spin_unlock_irqrestore(&fsin->lock, flags);
+			}
+		}
+		return;
+	}
+	raw_spin_unlock_irqrestore(&fsin->lock, flags);
+}
+
 static irqreturn_t st_lsm6dsx_handler_thread(int irq, void *private)
 {
 	struct st_lsm6dsx_hw *hw = private;
 	int fifo_len = 0, len;
 	bool fsin = st_lsm6dsx_fsin_enabled(hw);
 	bool event;
+
+	if (hw->fsin && hw->fsin->scan_mask) {
+		st_lsm6dsx_read_drdy(hw);
+		return IRQ_HANDLED;
+	}
 
 	if (fsin) {
 		u8 data[ST_LSM6DSX_SAMPLE_SIZE];

@@ -665,6 +665,10 @@ int st_lsm6dsx_update_fifo(struct st_lsm6dsx_sensor *sensor, bool enable)
 
 	mutex_lock(&hw->conf_lock);
 
+	err = st_lsm6dsx_update_drdy(sensor, enable);
+	if (err != -EOPNOTSUPP)
+		goto out;
+
 	if (enable)
 		fifo_mask = hw->fifo_mask | BIT(sensor->id);
 	else
