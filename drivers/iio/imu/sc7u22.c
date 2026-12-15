@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Silan SC7U22: 200/400 Hz, INT1 DRDY, hard-IRQ CLOCK_MONOTONIC timestamps.
+/* TideSense SPI IMUs with INT1 hard-IRQ CLOCK_MONOTONIC timestamps.
  * Register/IIO layout based on ncerzzk's rk3506 SC7U22 IIO driver.
- * No synthetic timestamps and no polling fallback.
+ * LSM6DSO register setup follows the TideSense Nano st_lsm6dsx driver.
  */
 #include <linux/atomic.h>
 #include <linux/delay.h>
@@ -43,7 +43,7 @@
 #define SC_AUTOINC        BIT(4)
 #define SC_COM_DEFAULT    (SC_BDU | SC_AUTOINC) /* push-pull, active high */
 #define SC_INT_GYR        BIT(2)
-#define SC_READY          (BIT(0) | BIT(1))
+#define IMU_READY         (BIT(0) | BIT(1))
 #define SC_CONF_ERROR     (BIT(4) | BIT(5))
 #define SC_PERFORMANCE    BIT(7)
 #define SC_BWP_NORMAL     (2 << 4)
@@ -55,8 +55,33 @@
 #define SC_FSIN_DIVIDER   10
 #define SC_FSIN_HIGH_NS   100000LL
 
+#define LSM6DSO_WHO_AM_I     0x0f
+#define LSM6DSO_ID           0x6c
+#define LSM6DSO_INT1_CTRL    0x0d
+#define LSM6DSO_CTRL1_XL     0x10
+#define LSM6DSO_CTRL2_G      0x11
+#define LSM6DSO_CTRL3_C      0x12
+#define LSM6DSO_STATUS       0x1e
+#define LSM6DSO_OUTX_L_G     0x22
+#define LSM6DSO_OUTX_L_XL    0x28
+#define LSM6DSO_COUNTER_BDR1 0x0b
+#define LSM6DSO_DRDY_PULSED  BIT(7)
+#define LSM6DSO_INT1_DRDY_G  BIT(1)
+#define LSM6DSO_BDU          BIT(6)
+#define LSM6DSO_IF_INC       BIT(2)
+#define LSM6DSO_SW_RESET     BIT(0)
+#define LSM6DSO_ODR_208      (5 << 4)
+#define LSM6DSO_FS_XL_16G    BIT(2)
+#define LSM6DSO_FS_G_2000DPS (BIT(3) | BIT(2))
+#define LSM6DSO_RATE_HZ      208
+#define LSM6DSO_ACCEL_SCALE  IIO_G_TO_M_S_2(488000)
+#define LSM6DSO_GYRO_SCALE   IIO_DEGREE_TO_RAD(70000000)
+#define LSM6DSO_AXES_BYTES   (6 * sizeof(__le16))
+#define LSM6DSO_SCAN_BYTES   (LSM6DSO_OUTX_L_G - LSM6DSO_STATUS + LSM6DSO_AXES_BYTES)
+
 struct sc7u22 {
 	struct spi_device *spi;
+	bool lsm6dso;
 	struct mutex lock, control_lock;
 	u32 rate_hz;
 	s64 period_ns;
@@ -91,19 +116,20 @@ static void sc_max(atomic64_t *v, s64 n)
 	}
 }
 
-/* SG2002 SPI needs a harmless transaction after idle before the real access.
- * Use full-duplex transfers, matching the verified TideSense SPI protocol.
- */
+/* Keep each register access in one full-duplex transfer on SG2002 SPI. */
 static int sc_xfer(struct sc7u22 *st, u8 reg, void *data, unsigned int len, bool read)
 {
-	u8 tx[16] = { SC_WHO_AM_I | SC_READ }, rx[16] = {};
+	u8 tx[LSM6DSO_SCAN_BYTES + 1] = {}, rx[sizeof(tx)] = {};
 	struct spi_transfer x = { .tx_buf = tx, .rx_buf = rx, .len = 2 };
 	int ret;
 
-	ret = spi_sync_transfer(st->spi, &x, 1);
-	if (ret)
-		goto error;
-	memset(tx, 0, sizeof(tx));
+	/* Keep the SC7U22 idle workaround on the Silan register path. */
+	if (!st->lsm6dso) {
+		tx[0] = SC_WHO_AM_I | SC_READ;
+		ret = spi_sync_transfer(st->spi, &x, 1);
+		if (ret)
+			goto error;
+	}
 	tx[0] = read ? reg | SC_READ : reg;
 	if (!read)
 		memcpy(tx + 1, data, len);
@@ -144,6 +170,12 @@ static int sc_verify(struct sc7u22 *st, u8 reg, u8 value)
 }
 static void sc_stop(struct sc7u22 *st)
 {
+	if (st->lsm6dso) {
+		sc_write(st, LSM6DSO_INT1_CTRL, 0);
+		sc_write(st, LSM6DSO_CTRL1_XL, 0);
+		sc_write(st, LSM6DSO_CTRL2_G, 0);
+		return;
+	}
 	sc_write(st, SC_INT1_SEL1, 0);
 	sc_write(st, SC_INT1_SEL2, 0);
 	sc_write(st, SC_PWR_CTRL, 0);
@@ -184,6 +216,30 @@ static int sc_start(struct sc7u22 *st)
 	if (ret)
 		return ret;
 	return 0;
+}
+
+static int lsm6dso_start(struct sc7u22 *st)
+{
+	const u8 accel = LSM6DSO_ODR_208 | LSM6DSO_FS_XL_16G;
+	const u8 gyro = LSM6DSO_ODR_208 | LSM6DSO_FS_G_2000DPS;
+	u8 axes[LSM6DSO_AXES_BYTES];
+	int ret;
+
+	ret = sc_write(st, LSM6DSO_CTRL1_XL, accel);
+	if (ret)
+		return ret;
+	ret = sc_verify(st, LSM6DSO_CTRL1_XL, accel);
+	if (ret)
+		return ret;
+	ret = sc_write(st, LSM6DSO_CTRL2_G, gyro);
+	if (ret)
+		return ret;
+	ret = sc_verify(st, LSM6DSO_CTRL2_G, gyro);
+	if (ret)
+		return ret;
+	msleep(60);
+	/* Clear held data before enabling the gyro data-ready route. */
+	return sc_read(st, LSM6DSO_OUTX_L_G, axes, sizeof(axes));
 }
 /* GPIO is a non-sleeping MMIO controller. Never do SPI, PWM configuration,
  * logging or a busy wait on the rising-edge path. */
@@ -265,7 +321,7 @@ static irqreturn_t sc_thread(int irq, void *private)
 	struct sc7u22 *st = iio_priv(indio);
 	struct sc7u22_scan scan = {};
 	s64 stamp = READ_ONCE(st->irq_ns), start = ktime_get_ns(), end;
-	u8 raw[13], status;
+	u8 raw[LSM6DSO_SCAN_BYTES], status;
 	int ret, i;
 
 	sc_max(&st->max_latency_ns, start - stamp);
@@ -274,7 +330,8 @@ static irqreturn_t sc_thread(int irq, void *private)
 		goto out;
 	/* STATUS and the six axes are consecutive. One burst avoids two extra
 	 * SPI pump round trips per sample, particularly important at 400 Hz. */
-	ret = sc_read(st, SC_STATUS, raw, sizeof(raw));
+	ret = st->lsm6dso ? sc_read(st, LSM6DSO_STATUS, raw, sizeof(raw)) :
+			   sc_read(st, SC_STATUS, raw, 1 + sizeof(scan.axis));
 	end = ktime_get_ns();
 	sc_max(&st->max_read_ns, end - stamp);
 	if (ret)
@@ -284,7 +341,8 @@ static irqreturn_t sc_thread(int irq, void *private)
 		st->discard_first = false;
 		goto out; /* The first routed DRDY may describe data held during startup. */
 	}
-	if ((status & SC_READY) != SC_READY || (status & SC_CONF_ERROR)) {
+	if ((status & IMU_READY) != IMU_READY ||
+	    (!st->lsm6dso && (status & SC_CONF_ERROR))) {
 		atomic64_inc(&st->not_ready);
 		goto out;
 	}
@@ -300,8 +358,16 @@ static irqreturn_t sc_thread(int irq, void *private)
 	st->last_ns = stamp;
 	if (!st->buffered)
 		goto out; /* Camera-only mode still reads/acknowledges every DRDY. */
-	for (i = 0; i < 6; ++i)
-		scan.axis[i] = cpu_to_le16(get_unaligned_be16(raw + 1 + i * 2));
+	if (st->lsm6dso) {
+		/* ST presents little-endian gyro first. The IIO scan starts with accel. */
+		memcpy(scan.axis, raw + LSM6DSO_OUTX_L_XL - LSM6DSO_STATUS,
+		       sizeof(scan.axis) / 2);
+		memcpy(scan.axis + 3, raw + LSM6DSO_OUTX_L_G - LSM6DSO_STATUS,
+		       sizeof(scan.axis) / 2);
+	} else {
+		for (i = 0; i < 6; ++i)
+			scan.axis[i] = cpu_to_le16(get_unaligned_be16(raw + 1 + i * 2));
+	}
 	ret = iio_push_to_buffers_with_timestamp(indio, &scan, stamp);
 	if (ret)
 		atomic64_inc(&st->buffer_drops);
@@ -313,6 +379,8 @@ out:
 }
 static int sc_run(struct sc7u22 *st)
 {
+	u8 int1_reg = st->lsm6dso ? LSM6DSO_INT1_CTRL : SC_INT1_SEL1;
+	u8 int1_drdy = st->lsm6dso ? LSM6DSO_INT1_DRDY_G : SC_INT_GYR;
 	bool armed = false;
 	int ret;
 
@@ -321,7 +389,7 @@ static int sc_run(struct sc7u22 *st)
 	mutex_lock(&st->lock);
 	st->last_ns = 0;
 	st->discard_first = true;
-	ret = sc_start(st);
+	ret = st->lsm6dso ? lsm6dso_start(st) : sc_start(st);
 	if (!ret) {
 		st->enabled = true;
 		/* Arm the GPIO before routing DRDY. Otherwise a held-high DRDY
@@ -329,9 +397,9 @@ static int sc_run(struct sc7u22 *st)
 		 */
 		enable_irq(st->spi->irq);
 		armed = true;
-		ret = sc_write(st, SC_INT1_SEL1, SC_INT_GYR);
+		ret = sc_write(st, int1_reg, int1_drdy);
 		if (!ret)
-			ret = sc_verify(st, SC_INT1_SEL1, SC_INT_GYR);
+			ret = sc_verify(st, int1_reg, int1_drdy);
 	}
 	if (ret) {
 		if (armed)
@@ -390,15 +458,18 @@ static const struct iio_buffer_setup_ops sc_buffer_ops = {
 static int sc_read_raw(struct iio_dev *indio, const struct iio_chan_spec *ch,
 		       int *val, int *val2, long mask)
 {
-	if (mask == IIO_CHAN_INFO_SAMP_FREQ) {
-		struct sc7u22 *st = iio_priv(indio);
+	struct sc7u22 *st = iio_priv(indio);
 
+	if (mask == IIO_CHAN_INFO_SAMP_FREQ) {
 		*val = READ_ONCE(st->rate_hz);
 		return IIO_VAL_INT;
 	}
 	if (mask == IIO_CHAN_INFO_SCALE) {
 		*val = 0;
-		*val2 = ch->type == IIO_ACCEL ? 4788403 : 1065264;
+		if (st->lsm6dso)
+			*val2 = ch->type == IIO_ACCEL ? LSM6DSO_ACCEL_SCALE : LSM6DSO_GYRO_SCALE;
+		else
+			*val2 = ch->type == IIO_ACCEL ? 4788403 : 1065264;
 		return IIO_VAL_INT_PLUS_NANO;
 	}
 	return -EINVAL;
@@ -409,7 +480,9 @@ static int sc_write_raw(struct iio_dev *indio, const struct iio_chan_spec *ch,
 	struct sc7u22 *st = iio_priv(indio);
 	int ret;
 
-	if (mask != IIO_CHAN_INFO_SAMP_FREQ || val2 || (val != 200 && val != 400))
+	if (mask != IIO_CHAN_INFO_SAMP_FREQ || val2)
+		return -EINVAL;
+	if (st->lsm6dso ? val != LSM6DSO_RATE_HZ : (val != 200 && val != 400))
 		return -EINVAL;
 	ret = iio_device_claim_direct_mode(indio);
 	if (ret)
@@ -609,11 +682,22 @@ static IIO_DEVICE_ATTR_RW(fsin_enable, 0);
 static IIO_DEVICE_ATTR_RW(fsin_pulse_limit, 0);
 static IIO_DEVICE_ATTR_RO(fsin_diagnostics, 0);
 static IIO_DEVICE_ATTR_RO(diagnostics, 0);
-static IIO_CONST_ATTR(in_accel_sampling_frequency_available, "200 400");
-static IIO_CONST_ATTR(in_anglvel_sampling_frequency_available, "200 400");
+static ssize_t sampling_frequency_available_show(struct device *dev,
+						 struct device_attribute *attr, char *buf)
+{
+	struct sc7u22 *st = iio_priv(dev_to_iio_dev(dev));
+
+	if (st->lsm6dso)
+		return sysfs_emit(buf, "%u\n", LSM6DSO_RATE_HZ);
+	return sysfs_emit(buf, "200 400\n");
+}
+static IIO_DEVICE_ATTR(in_accel_sampling_frequency_available, 0444,
+		       sampling_frequency_available_show, NULL, 0);
+static IIO_DEVICE_ATTR(in_anglvel_sampling_frequency_available, 0444,
+		       sampling_frequency_available_show, NULL, 0);
 static struct attribute *sc_attrs[] = {
-	&iio_const_attr_in_accel_sampling_frequency_available.dev_attr.attr,
-	&iio_const_attr_in_anglvel_sampling_frequency_available.dev_attr.attr,
+	&iio_dev_attr_in_accel_sampling_frequency_available.dev_attr.attr,
+	&iio_dev_attr_in_anglvel_sampling_frequency_available.dev_attr.attr,
 	&iio_dev_attr_diagnostics.dev_attr.attr,
 	&iio_dev_attr_fsin_enable.dev_attr.attr,
 	&iio_dev_attr_fsin_pulse_limit.dev_attr.attr,
@@ -650,6 +734,66 @@ static void sc_shutdown(void *private)
 	sc_fsin_disarm(st);
 	sc_halt(st);
 }
+
+static int sc_init(struct sc7u22 *st)
+{
+	int ret;
+
+	ret = sc_write(st, SC_SEG_SEL, 0);
+	if (ret)
+		return ret;
+	ret = sc_verify(st, SC_WHO_AM_I, SC_ID);
+	if (ret)
+		return ret;
+	ret = sc_write(st, SC_COM_CONF, SC_COM_DEFAULT);
+	if (ret)
+		return ret;
+	ret = sc_write(st, SC_RESET, 0xa5);
+	if (ret)
+		return ret;
+	ret = sc_write(st, SC_RESET, 0xa5);
+	if (ret)
+		return ret;
+	msleep(200);
+	sc_stop(st);
+	return 0;
+}
+
+static int lsm6dso_init(struct sc7u22 *st)
+{
+	int ret;
+
+	ret = sc_write(st, LSM6DSO_CTRL3_C, LSM6DSO_SW_RESET);
+	if (ret)
+		return ret;
+	msleep(50);
+	ret = sc_write(st, LSM6DSO_CTRL3_C, LSM6DSO_BDU | LSM6DSO_IF_INC);
+	if (ret)
+		return ret;
+	/* Use the same pulsed, active-high INT1 as the CV610 implementation. */
+	return sc_write(st, LSM6DSO_COUNTER_BDR1, LSM6DSO_DRDY_PULSED);
+}
+
+static int tide_imu_detect(struct sc7u22 *st)
+{
+	u8 id;
+	int ret;
+
+	if (!of_device_is_compatible(st->spi->dev.of_node, "tidesense,imu"))
+		return 0;
+	/* Check Silan first. On a running SC7U22, 0x0f is an axis byte. */
+	ret = sc_read(st, SC_WHO_AM_I, &id, sizeof(id));
+	if (ret || id == SC_ID)
+		return ret;
+	ret = sc_read(st, LSM6DSO_WHO_AM_I, &id, sizeof(id));
+	if (ret)
+		return ret;
+	if (id != LSM6DSO_ID)
+		return dev_err_probe(&st->spi->dev, -ENODEV, "unrecognized IMU on SPI2\n");
+	st->lsm6dso = true;
+	return 0;
+}
+
 static int sc_probe(struct spi_device *spi)
 {
 	struct iio_dev *indio;
@@ -663,8 +807,6 @@ static int sc_probe(struct spi_device *spi)
 	if (!indio)
 		return -ENOMEM;
 	st = iio_priv(indio);
-	st->rate_hz = 200;
-	st->period_ns = NSEC_PER_SEC / 200;
 	st->spi = spi;
 	mutex_init(&st->lock);
 	mutex_init(&st->control_lock);
@@ -698,24 +840,15 @@ static int sc_probe(struct spi_device *spi)
 	ret = spi_setup(spi);
 	if (ret)
 		return ret;
-	ret = sc_write(st, SC_SEG_SEL, 0);
+	ret = tide_imu_detect(st);
 	if (ret)
 		return ret;
-	ret = sc_verify(st, SC_WHO_AM_I, SC_ID);
+	st->rate_hz = st->lsm6dso ? LSM6DSO_RATE_HZ : 200;
+	st->period_ns = NSEC_PER_SEC / st->rate_hz;
+	ret = st->lsm6dso ? lsm6dso_init(st) : sc_init(st);
 	if (ret)
 		return ret;
-	ret = sc_write(st, SC_COM_CONF, SC_COM_DEFAULT);
-	if (ret)
-		return ret;
-	ret = sc_write(st, SC_RESET, 0xa5);
-	if (ret)
-		return ret;
-	ret = sc_write(st, SC_RESET, 0xa5);
-	if (ret)
-		return ret;
-	msleep(200);
-	sc_stop(st);
-	indio->name = "sc7u22";
+	indio->name = st->lsm6dso ? "lsm6dso" : "sc7u22";
 	indio->info = &sc_info;
 	indio->modes = INDIO_DIRECT_MODE | INDIO_BUFFER_SOFTWARE;
 	indio->channels = sc_channels;
@@ -731,7 +864,7 @@ static int sc_probe(struct spi_device *spi)
 	iio_device_attach_buffer(indio, buffer);
 	irq_set_status_flags(spi->irq, IRQ_NOAUTOEN);
 	ret = devm_request_threaded_irq(&spi->dev, spi->irq, sc_irq, sc_thread,
-				IRQF_ONESHOT, "sc7u22", indio);
+				IRQF_ONESHOT, indio->name, indio);
 	if (ret)
 		return ret;
 	ret = devm_add_action_or_reset(&spi->dev, sc_shutdown, indio);
@@ -739,10 +872,15 @@ static int sc_probe(struct spi_device *spi)
 		return ret;
 	ret = devm_iio_device_register(&spi->dev, indio);
 	if (!ret)
-		dev_info(&spi->dev, "200 Hz INT1 IRQ %d, hard-IRQ monotonic timestamps\n", spi->irq);
+		dev_info(&spi->dev, "%s %u Hz INT1 IRQ %d, hard-IRQ monotonic timestamps\n",
+			 indio->name, st->rate_hz, spi->irq);
 	return ret;
 }
-static const struct of_device_id sc_of[] = { { .compatible = "silan,sc7u22" }, {} };
+static const struct of_device_id sc_of[] = {
+	{ .compatible = "tidesense,imu" },
+	{ .compatible = "silan,sc7u22" },
+	{}
+};
 MODULE_DEVICE_TABLE(of, sc_of);
 static const struct spi_device_id sc_ids[] = { { "sc7u22", 0 }, {} };
 MODULE_DEVICE_TABLE(spi, sc_ids);
@@ -751,5 +889,5 @@ static struct spi_driver sc_driver = {
 	.probe = sc_probe, .id_table = sc_ids,
 };
 module_spi_driver(sc_driver);
-MODULE_DESCRIPTION("SC7U22 200/400 Hz INT1 timestamped IIO IMU");
+MODULE_DESCRIPTION("TideSense SC7U22 and LSM6DSO INT1 timestamped IIO IMUs");
 MODULE_LICENSE("GPL");
