@@ -27,4 +27,5 @@ obj-$(CONFIG_KMX61) += kmx61.o
 
 obj-y += st_lsm6dsx/
 
-obj-$(CONFIG_SC7U22) += sc7u22.o
+tidesense_imu-y := tidesense_imu_core.o sc7u22.o tidesense_lsm6dso.o
+obj-$(CONFIG_SC7U22) += tidesense_imu.o

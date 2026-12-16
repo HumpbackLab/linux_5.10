@@ -102,6 +102,8 @@ config SC7U22
 	select IIO_KFIFO_BUF
 	help
 	  Six-axis data with INT1 hard-IRQ monotonic timestamps.
+	  The module is named tidesense_imu. The configuration symbol keeps
+	  existing TideSense defconfigs compatible.
 
 endmenu
 
