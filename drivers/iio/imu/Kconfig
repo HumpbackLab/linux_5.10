@@ -95,13 +95,15 @@ source "drivers/iio/imu/inv_icm42600/Kconfig"
 source "drivers/iio/imu/inv_mpu6050/Kconfig"
 source "drivers/iio/imu/st_lsm6dsx/Kconfig"
 
-config SC7U22
-	tristate "Silan SC7U22 SPI IMU"
+config IIO_TIDESENSE_IMU
+	tristate "TideSense SC7U22 and LSM6DSO SPI IMUs"
 	depends on SPI
 	select IIO_BUFFER
 	select IIO_KFIFO_BUF
 	help
-	  200 Hz six-axis data with INT1 hard-IRQ monotonic timestamps.
+	  Six-axis data with INT1 hard-IRQ monotonic timestamps.
+	  To compile this driver as a module, choose M here. The module
+	  will be called tidesense_imu.
 
 endmenu
 
